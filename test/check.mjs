@@ -30,4 +30,19 @@ assert.ok(a.pitch.median > 90 && a.pitch.median < 170, 'tono ' + a.pitch.median)
 assert.ok(a.pauses.length >= 2, 'pausas ' + a.pauses.length);
 const sc = scores(a); const fb = feedback(a, sc);
 assert.ok(sc.general >= 0 && sc.general <= 100 && fb.best && fb.best.text);
+// lenguaje: anáfora, conectores, registro, palabras vagas y hallazgos
+{
+  const { analyzeLanguage } = await import('../src/lang.js'); const { fullReport } = await import('../src/insights.js'); const { setFreq } = await import('../src/lexicon.js');
+  setFreq((await import('fs')).readFileSync(new URL('../public/data/frecuencias.txt', import.meta.url), 'utf8'));
+  const txt = 'Bueno, hoy les voy a hablar de una cosa muy muy importante. Me veo estudiando, me veo trabajando, me veo viajando. Sin embargo, la vaina es que creo que tal vez no sé. Por eso, en conclusión, los invito a intentarlo.';
+  const ws = W(txt); const fake = { words: ws.map((w) => ({ w: w.w, s: w.start, e: w.end })), fillers: [], pauses: [], punct: true, sentences: [], hasWords: true };
+  const L = analyzeLanguage(fake, { type: 'exposicion', topic: 'estudiar' });
+  assert.ok(L.ok && L.anaphora.length === 1 && L.anaphora[0].count === 3, 'anáfora');
+  assert.ok(L.connTypes.contraste && L.connTypes.consecuencia && L.connTypes.conclusion, 'conectores ' + JSON.stringify(L.connTypes));
+  assert.ok(L.register.informal.some((x) => x.p === 'vaina'), 'informal');
+  assert.ok(L.clarity.vague.some((x) => x.p === 'cosa') && L.clarity.intensCount.muy === 2, 'vagas');
+  assert.ok(L.clarity.hedges.length >= 2 && L.structure.weakOpen === 'bueno' && L.structure.closing.call, 'seguridad y estructura');
+  const R = fullReport({ ...a, words: fake.words, hasWords: true, punct: true }, { type: 'exposicion' });
+  assert.ok(R.F.length >= 8 && R.D.general >= 0 && R.D.general <= 100, 'hallazgos ' + R.F.length);
+}
 console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllables, med: a.pitch.median, pausas: a.pauses.length, sc }));

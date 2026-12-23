@@ -108,5 +108,24 @@ export const PREP = [
   { k: 'Ejemplo', s: 20, hint: 'Un caso real o una historia corta.' },
   { k: 'Cierre', s: 10, hint: 'Repite tu idea con otras palabras.' },
 ];
+// Para los ejercicios de lenguaje y estructura
+export const SITUACIONES = [
+  { s: 'Pedir que te cambien la fecha de una entrega', a: 'a un amigo de clase', b: 'al rector del colegio' },
+  { s: 'Contar que llegaste tarde', a: 'a tu mejor amigo', b: 'a tu jefe en una entrevista de trabajo' },
+  { s: 'Recomendar una película', a: 'a tu primo', b: 'a un jurado de un concurso de cine' },
+  { s: 'Quejarte porque el internet no sirve', a: 'a tu familia', b: 'al servicio al cliente de la empresa' },
+  { s: 'Pedir apoyo para un proyecto', a: 'a tus amigos', b: 'a un posible patrocinador' },
+  { s: 'Explicar por qué perdió tu equipo', a: 'a tus compañeros de equipo', b: 'a un periodista deportivo' },
+  { s: 'Invitar a un evento del colegio', a: 'por un audio a tu grupo de amigos', b: 'en el discurso de apertura ante los padres' },
+];
+export const PROMPTS_CONCRETOS = ['Explica paso a paso cómo se prepara tu comida favorita', 'Describe tu cuarto a alguien que nunca lo ha visto', 'Explica cómo llegar de tu casa a tu colegio',
+  'Explica las reglas de tu deporte o juego favorito', 'Describe a la persona que más admiras sin decir su nombre', 'Explica cómo funciona una app que uses todos los días',
+  'Cuenta exactamente qué hiciste ayer desde que te levantaste', 'Explica cómo cuidar una planta o una mascota'];
+export const POSTURAS = ['Los celulares deberían prohibirse en clase', 'Las tareas no sirven para aprender', 'El fútbol debería tener más tecnología arbitral', 'Es mejor estudiar en grupo que solo',
+  'La inteligencia artificial debería usarse en los exámenes', 'Los uniformes escolares deberían eliminarse', 'Viajar enseña más que estudiar', 'Las redes sociales hacen más mal que bien',
+  'Los videojuegos son un deporte', 'Es mejor vivir en el campo que en la ciudad'];
+export const CONECTORES_GUIA = [['Sumar', 'además, también'], ['Contrastar', 'sin embargo, aunque'], ['Causa', 'porque, ya que'], ['Consecuencia', 'por eso, por lo tanto'], ['Ordenar', 'primero, luego, finalmente'], ['Ejemplo', 'por ejemplo, es decir'], ['Concluir', 'en conclusión, en resumen']];
+export const PALABRAS_COMUNES = ['cosa', 'muy', 'hacer', 'importante', 'bueno', 'entonces', 'gente', 'tema', 'algo'];
+
 export const pick = (a) => a[Math.floor(Math.random() * a.length)];
 export const shuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };

@@ -17,3 +17,7 @@ node build.mjs        # construye dist/
 ```
 
 Al subir a `main`, GitHub Actions descarga el modelo de voz en español y publica en GitHub Pages.
+
+## Datos de terceros
+
+- `public/data/frecuencias.txt`: las 30 000 palabras más frecuentes del español, tomadas de [FrequencyWords](https://github.com/hermitdave/FrequencyWords) de Hermit Dave (subtítulos de OpenSubtitles), con licencia CC BY-SA 4.0. Se usa para saber qué palabras son poco comunes.

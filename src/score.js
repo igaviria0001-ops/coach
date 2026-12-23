@@ -67,5 +67,6 @@ export function baseline(sessions) {
     muletillas: avg((s) => s.analysis.perMin.muletillas + s.analysis.perMin.rellenos),
     pausasDuda: avg((s) => s.analysis.perMin.pausasDuda), sps: avg((s) => s.analysis.rate.sps), sdSt: avg((s) => s.analysis.pitch.sdSt),
     general: avg((s) => s.scores.general), seguridad: avg((s) => s.scores.seguridad),
+    dims: libres.every((s) => s.scores.claridad != null) ? Object.fromEntries(['fluidez', 'ritmo', 'voz', 'claridad', 'vocabulario', 'estructura', 'coherencia', 'registro', 'seguridad', 'publico'].map((k) => [k, avg((s) => s.scores[k] ?? 0)])) : null,
   };
 }

@@ -153,6 +153,22 @@ export function analyze(pcm, words = null, opts = {}) {
     return { from: ix[0], to: ix[ix.length - 1], t0, t1, text: ws.map((w) => w.w).join(' '), sdSt: sd(v), fillers: nf, hesit: np, fin, drop, question };
   });
   const sts = voiced.map((f) => st(f.hz));
+  // velocidad a lo largo de la toma (sílabas por segundo en ventanas de 4 s cada 2 s, solo contando el tiempo con voz)
+  const paceLine = [];
+  for (let t = talkStart; t + 3 <= talkEnd; t += 2) {
+    const t1 = Math.min(talkEnd, t + 4); const n = nuc.filter((x) => x.t >= t && x.t < t1).length;
+    const sp = segs.reduce((acc, g) => acc + Math.max(0, Math.min(g.end, t1) - Math.max(g.start, t)), 0);
+    if (sp > 1.2) paceLine.push([+(t + (t1 - t) / 2).toFixed(1), +(n / (t1 - t)).toFixed(2), +(n / sp).toFixed(2)]);
+  }
+  // tramos de voz plana: 6 s seguidos con poca variación de tono
+  const flat = [];
+  for (let t = talkStart; t + 6 <= talkEnd; t += 3) {
+    const v = F.filter((f) => f.hz && f.t >= t && f.t < t + 6).map((f) => st(f.hz));
+    if (v.length > 120 && sd(v) < 1.3) { const last = flat[flat.length - 1]; if (last && t <= last.t1) last.t1 = t + 6; else flat.push({ t0: +t.toFixed(1), t1: +(t + 6).toFixed(1), sd: +sd(v).toFixed(2) }); }
+  }
+  // volumen por tercios (¿se va apagando?) y velocidad por tercios (¿se acelera al final?)
+  const third = (talkEnd - talkStart) / 3;
+  const thirds = [0, 1, 2].map((k) => { const a0 = talkStart + k * third, a1 = a0 + third; const v = F.filter((f) => f.hz && f.t >= a0 && f.t < a1); const n = nuc.filter((x) => x.t >= a0 && x.t < a1).length; return { db: v.length ? +mean(v.map((f) => f.db)).toFixed(1) : null, sps: +(n / Math.max(0.5, third)).toFixed(2) }; });
   const minutes = talkDur / 60;
   const count = (k) => allFillers.filter((f) => f.kind === k).length;
   const statements = sentInfo.filter((s) => !s.question && s.fin != null);
@@ -174,6 +190,7 @@ export function analyze(pcm, words = null, opts = {}) {
     pauses: pauses.map((p) => ({ at: +p.at.toFixed(2), len: +p.len.toFixed(2), kind: p.kind, after: p.after })),
     longestPause: +(Math.max(0, ...pauses.map((p) => p.len))).toFixed(2),
     sentences: sentInfo.map((s) => ({ ...s, sdSt: +s.sdSt.toFixed(2), fin: s.fin == null ? null : +s.fin.toFixed(1), drop: s.drop == null ? null : +s.drop.toFixed(1) })),
+    paceLine, flat, thirds, segs: segs.map((g) => [+g.start.toFixed(2), +g.end.toFixed(2)]),
     finals: { statements: statements.length, rising: statements.filter((s) => s.fin > 1.5).length, falling: statements.filter((s) => s.fin < -1).length },
     contour: F.filter((_, i) => i % 5 === 0).map((f) => [+(f.t).toFixed(2), f.hz ? +st(f.hz).toFixed(1) : null, +f.db.toFixed(0)]),
     clean: words.length ? cleanText(punct ? words : words.map((x, k) => ({ ...x, gap: gapAfter[k] })), [...fil, ...acoustic.filter((f) => f.n > 0)], punct) : '',

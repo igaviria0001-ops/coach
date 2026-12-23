@@ -1,5 +1,7 @@
 // Los ejercicios: qué se muestra en cada toma y cómo se mide si mejoraste.
-import { TEMAS, TRABALENGUAS, FRASES_INTENCION, INTENCIONES, TEXTOS_PAUSAS, TEXTOS_CLAVE, LECTURAS, PALABRAS, PREGUNTAS, PREP, pick, shuffle } from './content.js';
+import { TEMAS, TRABALENGUAS, FRASES_INTENCION, INTENCIONES, TEXTOS_PAUSAS, TEXTOS_CLAVE, LECTURAS, PALABRAS, PREGUNTAS, PREP, SITUACIONES, PROMPTS_CONCRETOS, POSTURAS, CONECTORES_GUIA, PALABRAS_COMUNES, pick, shuffle } from './content.js';
+import { analyzeLanguage } from './lang.js';
+import { stem, SYN, CONNECTORS } from './lexicon.js';
 import { alignWords, tokens, syllables } from './align.js';
 import { norm } from './fillers.js';
 
@@ -12,8 +14,14 @@ export const CATEGORIES = [
   { id: 'muletillas', name: 'Muletillas', ids: ['minuto', 'cambia', 'repite', 'palabras'] },
   { id: 'ritmo', name: 'Ritmo y pausas', ids: ['ritmo', 'pausas', 'trabalenguas', 'guion'] },
   { id: 'voz', name: 'Tono y voz', ids: ['intenciones', 'clave', 'proyeccion', 'vocal', 'escucha'] },
-  { id: 'presion', name: 'Pensar y responder', ids: ['prep', 'simulacion', 'libre'] },
+  { id: 'lenguaje', name: 'Vocabulario y lenguaje', ids: ['sinonimos', 'precision', 'conectores', 'registro'] },
+  { id: 'estructura', name: 'Estructura y mensaje', ids: ['apertura', 'cierre', 'coherencia', 'concision', 'prep'] },
+  { id: 'presencia', name: 'Seguridad y público', ids: ['seguridad', 'publico', 'simulacion', 'libre'] },
 ];
+const LA = (r, ctx = {}) => analyzeLanguage(r.a, ctx);
+const pl = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+const chipList = (arr) => `<div class="chips guide">${arr.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
+const countStems = (a, stems) => a.words.filter((w) => stems.has(stem(w.w))).length;
 
 export const EXERCISES = {
   libre: {
@@ -227,6 +235,86 @@ export const EXERCISES = {
       const nf = rs.reduce((x, r) => x + nFill(r.a), 0), dud = rs.reduce((x, r) => x + r.a.pauses.filter((p) => p.kind !== 'entre ideas').length, 0);
       return { score: clamp(100 - nf * 6 - dud * 3 - Math.max(0, avgLat - 1.5) * 10), metric: { key: 'sim_lat', value: +avgLat.toFixed(1), label: 's para empezar a responder' }, lines: [`Tardaste en promedio ${avgLat.toFixed(1)} s en empezar a responder.`, `${nf} muletillas y ${dud} pausas de duda en las tres respuestas.`, avgLat > 3 ? 'Para ganar tiempo sin "eh", repite la pregunta con tus palabras antes de responder.' : 'Empezaste rápido y con seguridad.'] };
     },
+  },
+  sinonimos: {
+    name: 'Sin repetir', trains: 'Vocabulario', min: 1.5, needsWords: true,
+    desc: 'Hablas de un tema sin usar las palabras que más repites. La app te da alternativas y cuenta si se te escapan.',
+    build: ({ last }) => {
+      let banned = []; let syn = [];
+      if (last && last.analysis && last.analysis.hasWords) { const L = analyzeLanguage(last.analysis, last.ctx || {}); banned = L.repeated.slice(0, 3).map((r) => r.form); L.repeated.slice(0, 3).forEach((r) => { if (r.syn) syn.push(...r.syn.slice(0, 3)); }); }
+      if (banned.length < 3) for (const w of shuffle(PALABRAS_COMUNES)) { if (banned.length >= 3) break; if (!banned.includes(w)) { banned.push(w); syn.push(...(SYN[stem(w)] || SYN[w] || []).slice(0, 2)); } }
+      const topic = (last && last.ctx && last.ctx.topic) || pick(TEMAS);
+      return { banned, takes: [{ title: 'Sin estas palabras', html: `<p class="topic">${esc(topic)}</p><p class="hint">No digas:</p>${chipList(banned)}${syn.length ? `<p class="hint">Puedes usar: ${esc([...new Set(syn)].slice(0, 8).join(', '))}</p>` : ''}`, seconds: 60, minSec: 20 }] };
+    },
+    evaluate: ([r], b) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'sinonimos', value: 0, label: '' }, lines: [noWords] }; const L = LA(r); const st = new Set(b.banned.map(stem)); const n = countStems(r.a, st);
+      return { score: clamp(100 - n * 15 - Math.max(0, 0.8 - L.vocab.mattr) * 100), metric: { key: 'sinonimos', value: Math.round(L.vocab.mattr * 100), label: '% de variedad' }, lines: [n ? `Se te ${n === 1 ? 'escapó 1 vez' : `escaparon ${n} veces`} una palabra prohibida.` : 'No usaste ninguna de las palabras prohibidas.', `Variedad de vocabulario: ${Math.round(L.vocab.mattr * 100)} %.`, L.repeated[0] ? `Ahora la que más repetiste fue «${L.repeated[0].form}» (${L.repeated[0].count}).` : 'No repetiste ninguna palabra con significado más de dos veces.'] }; },
+  },
+  precision: {
+    name: 'Sin palabras vagas', trains: 'Claridad', min: 1.5, needsWords: true,
+    desc: 'Explicas algo concreto sin "cosa", "algo", "eso", "muy" ni "bastante". Obliga a nombrar las cosas por su nombre.',
+    build: () => ({ takes: [{ title: 'Nombra las cosas', html: `<p class="topic">${esc(pick(PROMPTS_CONCRETOS))}</p><p class="hint">Evita:</p>${chipList(['cosa', 'algo', 'eso', 'muy', 'súper', 'bastante', 'y así'])}`, seconds: 60, minSec: 20 }] }),
+    evaluate: ([r]) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'precision', value: 0, label: '' }, lines: [noWords] }; const L = LA(r); const v = L.clarity.vague.length, i = L.clarity.intens.length;
+      return { score: clamp(100 - v * 12 - i * 7 - nFill(r.a) * 4), metric: { key: 'precision', value: v + i, label: 'palabras vagas e intensificadores' }, lines: [v ? `${v} palabras vagas: ${[...new Set(L.clarity.vague.map((x) => x.label))].slice(0, 4).join(', ')}.` : 'Ninguna palabra vaga. Muy concreto.', i ? `${i} intensificadores (${Object.entries(L.clarity.intensCount).map(([k, n]) => `${k} ×${n}`).join(', ')}).` : 'Sin "muy" ni "súper".', L.vocab.rich.length ? `Palabras precisas que usaste: ${L.vocab.rich.slice(0, 5).map((x) => x.w.toLowerCase()).join(', ')}.` : 'Intenta usar un par de palabras más precisas la próxima vez.'] }; },
+  },
+  conectores: {
+    name: 'Une tus ideas', trains: 'Coherencia', min: 1.5, needsWords: true,
+    desc: 'Un tema y un minuto para usar al menos 4 tipos de conectores distintos. Hace que tus ideas se sigan solas.',
+    build: () => ({ takes: [{ title: 'Usa 4 tipos de conectores', html: `<p class="topic">${esc(pick(TEMAS))}</p><div class="chips guide">${CONECTORES_GUIA.map(([k, v]) => `<span class="chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join('')}</div>`, seconds: 70, minSec: 25 }] }),
+    evaluate: ([r]) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'conectores', value: 0, label: '' }, lines: [noWords] }; const L = LA(r); const t = L.nConnTypes; const distinct = new Set(L.connectors.map((c) => c.p)).size; const missing = Object.entries(CONNECTORS).filter(([k]) => !L.connTypes[k]).map(([, c]) => c.name);
+      return { score: clamp(t * 20 + distinct * 3 - nFill(r.a) * 4), metric: { key: 'conectores', value: t, label: 'tipos de conectores' }, lines: [`Usaste ${t} tipos de conectores (${distinct} distintos)${t >= 4 ? ': meta cumplida.' : '.'}`, L.topConn && L.topConn[1] >= 3 ? `El que más repetiste: «${L.topConn[0]}» (${L.topConn[1]}).` : 'Buena variedad: no abusaste de ninguno.', missing.length ? `Te faltó: ${missing.slice(0, 4).join(', ')}.` : 'Usaste todos los tipos.'] }; },
+  },
+  registro: {
+    name: 'Cambia de registro', trains: 'Registro', min: 2.5, needsWords: true,
+    desc: 'Dices lo mismo dos veces: primero a alguien de confianza, después en una situación formal. La app mide cuánto cambia tu forma de hablar.',
+    build: () => { const x = pick(SITUACIONES); return { sit: x, takes: [{ title: 'Informal', html: `<p class="topic">${esc(x.s)}</p><p class="hint">Díselo ${esc(x.a)}, como hablas normalmente.</p>`, seconds: 40, minSec: 10 }, { title: 'Formal', html: `<p class="topic">${esc(x.s)}</p><p class="hint">Ahora díselo ${esc(x.b)}. Cuida las palabras, los conectores y el tono.</p>`, seconds: 45, minSec: 10 }] }; },
+    evaluate: ([r1, r2]) => { if (!r1.a.hasWords || !r2.a.hasWords) return { score: 0, metric: { key: 'registro', value: 0, label: '' }, lines: [noWords] }; const A = LA(r1, { type: 'conversacion' }), B = LA(r2, { type: 'exposicion' }); const d = B.register.score - A.register.score;
+      return { score: clamp(40 + d * 1.5 + (B.register.score >= 60 ? 20 : 0) - B.register.informal.length * 8 - nFill(r2.a) * 4), metric: { key: 'registro', value: d, label: 'puntos de diferencia de formalidad' }, lines: [`Formalidad: ${A.register.score} en la informal y ${B.register.score} en la formal (${d >= 0 ? '+' : ''}${d}).`, B.register.informal.length ? `En la formal se colaron palabras informales: ${B.register.informal.map((x) => x.label).slice(0, 4).join(', ')}.` : 'En la formal no se coló ninguna palabra informal.', B.register.formal.length ? `Buenos recursos formales: ${B.register.formal.map((x) => x.label).slice(0, 3).join(', ')}.` : 'Para sonar más formal usa conectores como "además", "sin embargo", "por lo tanto".'] }; },
+  },
+  apertura: {
+    name: 'Abre con gancho', trains: 'Estructura', min: 1.5, needsWords: true,
+    desc: 'Tres comienzos de 20 segundos para el mismo tema: con una pregunta, con un dato y con una historia. Los primeros segundos deciden si te escuchan.',
+    build: () => { const t = pick(TEMAS); const k = [['pregunta', 'Empieza con una pregunta al público'], ['dato', 'Empieza con un dato o una cifra'], ['historia', 'Empieza con una historia corta ("Recuerdo cuando…")']]; return { topic: t, takes: k.map(([id, h], i) => ({ title: `Comienzo ${i + 1} de 3`, hook: id, html: `<p class="topic">${esc(t)}</p><p class="hint">${esc(h)}. Sin "bueno" ni "hoy les voy a hablar de".</p>`, seconds: 20, minSec: 5 })) }; },
+    evaluate: (rs, b) => { if (!rs.every((r) => r.a.hasWords)) return { score: 0, metric: { key: 'apertura', value: 0, label: '' }, lines: [noWords] };
+      const res = rs.map((r, i) => { const L = LA(r); return { ok: L.structure.hookTypes.includes(b.takes[i].hook), weak: L.structure.weakOpen, lat: r.a.words[0] ? r.a.words[0].s : 0 }; });
+      const ok = res.filter((x) => x.ok).length, weak = res.filter((x) => x.weak).length;
+      return { score: clamp(ok * 28 + 16 - weak * 12 - rs.reduce((x, r) => x + nFill(r.a), 0) * 3), metric: { key: 'apertura', value: ok, label: 'ganchos logrados de 3' }, lines: [`Ganchos que se reconocen: ${ok} de 3 (${res.map((x, i) => `${['pregunta', 'dato', 'historia'][i]} ${x.ok ? 'sí' : 'no'}`).join(', ')}).`, weak ? `${weak} comienzos arrancaron con una muletilla o con "hoy les voy a hablar".` : 'Ningún comienzo arrancó con muletilla.', `Tardaste en promedio ${(res.reduce((x, y) => x + y.lat, 0) / 3).toFixed(1)} s en empezar.`] }; },
+  },
+  cierre: {
+    name: 'Cierra con fuerza', trains: 'Estructura', min: 1, needsWords: true,
+    desc: 'Imagina que terminas una exposición. Tienes 25 segundos para cerrar: anuncia el final, resume tu idea en una frase y pide algo al público.',
+    build: () => { const t = pick(TEMAS); return { topic: t, ctxType: 'exposicion', takes: [{ title: 'Tu cierre', html: `<p class="topic">${esc(t)}</p><p class="hint">Usa "para terminar…" o "en conclusión…", tu idea central y una invitación ("los invito a…"). Baja el tono en la última palabra.</p>`, seconds: 25, minSec: 8 }] }; },
+    evaluate: ([r]) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'cierre', value: 0, label: '' }, lines: [noWords] }; const L = LA(r, { type: 'exposicion' }); const c = L.structure.closing; const last = r.a.sentences[r.a.sentences.length - 1]; const falls = last && last.fin != null && last.fin < -0.5;
+      const anyMarker = L.connectors.some((x) => x.type === 'conclusion') || c.marker;
+      return { score: clamp((anyMarker ? 30 : 0) + (c.call ? 30 : 0) + (falls ? 20 : 0) + (c.weak ? -20 : 15) - nFill(r.a) * 5 + 5), metric: { key: 'cierre', value: (anyMarker ? 1 : 0) + (c.call ? 1 : 0) + (falls ? 1 : 0), label: 'de 3 partes del cierre' }, lines: [anyMarker ? 'Anunciaste el cierre.' : 'No anunciaste el cierre ("para terminar", "en conclusión").', c.call ? 'Le pediste algo al público.' : 'Faltó una invitación al público ("los invito a…").', falls ? 'Tu última frase bajó el tono: suena a final seguro.' : 'Tu última frase no bajó el tono: suena a que algo sigue.', c.weak ? `Terminaste con «${c.weak}», que le quita fuerza.` : 'No terminaste con "eso es todo" ni "y ya".'] }; },
+  },
+  coherencia: {
+    name: 'Hilo conductor', trains: 'Coherencia', min: 1.5, needsWords: true,
+    desc: 'Un tema y tres palabras al azar que tienes que meter con sentido. Entrena a conectar ideas y a no salirte del tema.',
+    build: () => { const t = pick(TEMAS); const ws = shuffle(PALABRAS).slice(0, 3); return { topic: t, words: ws, takes: [{ title: 'Conecta todo', html: `<p class="topic">${esc(t)}</p><p class="hint">Usa estas palabras, conectadas con tu tema:</p>${chipList(ws)}`, seconds: 75, minSec: 25 }] }; },
+    evaluate: ([r], b) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'coherencia', value: 0, label: '' }, lines: [noWords] }; const L = LA(r, { topic: b.topic }); const used = b.words.filter((w) => countStems(r.a, new Set([stem(w)])) > 0); const co = L.coherence;
+      return { score: clamp(used.length * 15 + co.cohesion * 35 + (co.topicCoverage || 0) * 20 - co.drift.length * 10 - nFill(r.a) * 3), metric: { key: 'coherencia', value: Math.round(co.cohesion * 100), label: '% de frases conectadas' }, lines: [`Usaste ${used.length} de 3 palabras${used.length < 3 ? ` (faltó: ${b.words.filter((w) => !used.includes(w)).join(', ')})` : ''}.`, `${Math.round(co.cohesion * 100)} % de tus frases se conectan con la anterior.`, co.topicHits ? `Nombraste tu tema ${pl(co.topicHits, 'vez', 'veces')}.` : 'Casi no nombraste el tema: el hilo se perdió.'] }; },
+  },
+  concision: {
+    name: 'Dilo en menos', trains: 'Claridad', min: 2, needsWords: true,
+    desc: 'Explicas una idea en 60 segundos y luego la misma en 30. Lo que sobrevive es lo esencial; lo que se cae era relleno.',
+    build: () => { const t = pick(TEMAS); return { topic: t, takes: [{ title: 'Versión larga (60 s)', html: `<p class="topic">${esc(t)}</p>`, seconds: 60, minSec: 20 }, { title: 'Versión corta (30 s)', html: `<p class="topic">${esc(t)}</p><p class="hint">Lo mismo en la mitad del tiempo. Solo lo esencial.</p>`, seconds: 30, minSec: 8 }] }; },
+    evaluate: ([r1, r2], b) => { if (!r1.a.hasWords || !r2.a.hasWords) return { score: 0, metric: { key: 'concision', value: 0, label: '' }, lines: [noWords] }; const A = LA(r1, { topic: b.topic }), B = LA(r2, { topic: b.topic });
+      const keys = A.keywords.slice(0, 4).map((k) => k.st); const kept = keys.filter((k) => countStems(r2.a, new Set([k])) > 0); const red = B.ngramRep.length + B.closeRep.length;
+      return { score: clamp((keys.length ? (kept.length / keys.length) * 50 : 30) + (r2.a.talkDur <= 34 ? 20 : 5) - red * 6 - nFill(r2.a) * 5 + 20), metric: { key: 'concision', value: kept.length, label: 'ideas clave conservadas' }, lines: [`Ideas clave de la versión larga: ${A.keywords.slice(0, 4).map((k) => k.form).join(', ') || '—'}. En la corta conservaste ${kept.length}.`, `Pasaste de ${A.nWords} a ${B.nWords} palabras (${Math.round(r2.a.talkDur)} s).`, red ? `En la corta todavía hubo ${red} repeticiones.` : 'La versión corta no tuvo repeticiones.'] }; },
+  },
+  seguridad: {
+    name: 'Habla con certeza', trains: 'Seguridad', min: 1, needsWords: true,
+    desc: 'Defiendes una postura 45 segundos sin "creo que", "tal vez", "no sé" ni disculpas, y bajando el tono al final de cada frase.',
+    build: () => { const p = pick(POSTURAS); return { ctxType: 'debate', takes: [{ title: 'Defiende esta postura', html: `<p class="topic">${esc(p)}</p><p class="hint">Aunque no estés de acuerdo: afirma, da una razón ("porque…") y un ejemplo.</p>`, seconds: 45, minSec: 15 }] }; },
+    evaluate: ([r]) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'seguridad', value: 0, label: '' }, lines: [noWords] }; const L = LA(r, { type: 'debate' }); const h = L.clarity.hedges.length + L.clarity.apologies.length; const st = r.a.sentences.filter((x) => !x.question && x.fin != null); const up = st.filter((x) => x.fin > 1.5).length; const reasons = (L.connTypes.causa || 0) + (L.connTypes.consecuencia || 0);
+      return { score: clamp(100 - h * 12 - up * 10 - nFill(r.a) * 5 + Math.min(10, reasons * 5) - (reasons ? 0 : 10)), metric: { key: 'seguridad', value: h, label: 'frases que restan seguridad' }, lines: [h ? `${pl(h, 'frase que resta', 'frases que restan')} seguridad: ${[...new Set([...L.clarity.hedges, ...L.clarity.apologies].map((x) => x.label))].slice(0, 4).join(', ')}.` : 'Ninguna frase de duda ni disculpa.', st.length ? `${up} de ${st.length} afirmaciones terminaron subiendo.` : 'No se pudo medir el final de tus frases.', reasons ? `Diste ${pl(reasons, 'razón conectada', 'razones conectadas')} ("porque", "por eso"…).` : 'No diste razones conectadas: usa "porque…" o "por eso…".'] }; },
+  },
+  publico: {
+    name: 'Habla con el público', trains: 'Conexión', min: 1, needsWords: true,
+    desc: 'Presentas un tema 45 segundos hablándole a la gente: una pregunta, un "imaginen…" y "ustedes" o "nosotros".',
+    build: () => ({ ctxType: 'exposicion', takes: [{ title: 'Háblale al público', html: `<p class="topic">${esc(pick(TEMAS))}</p><p class="hint">Incluye una pregunta al público, un "imaginen…" o "piensen en…", y habla de "ustedes" o "nosotros".</p>`, seconds: 45, minSec: 15 }] }),
+    evaluate: ([r]) => { if (!r.a.hasWords) return { score: 0, metric: { key: 'publico', value: 0, label: '' }, lines: [noWords] }; const L = LA(r, { type: 'exposicion' }); const au = L.audience; const parts = (au.questions.length ? 1 : 0) + (au.invites.length ? 1 : 0) + (au.you + au.we >= 2 ? 1 : 0);
+      return { score: clamp(parts * 30 + 10 - nFill(r.a) * 4), metric: { key: 'publico', value: parts, label: 'de 3 recursos para el público' }, lines: [au.questions.length ? `Hiciste ${pl(au.questions.length, 'pregunta', 'preguntas')} al público.` : 'No hiciste preguntas al público.', au.invites.length ? `Lo invitaste a imaginar o pensar: «${au.invites[0].label}».` : 'Faltó un "imaginen…" o "piensen en…".', `Hablaste de "ustedes" o "nosotros" ${pl(au.you + au.we, 'vez', 'veces')} y de "yo" ${pl(au.me, 'vez', 'veces')}.`] }; },
   },
 };
 

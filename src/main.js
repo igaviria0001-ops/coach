@@ -8,6 +8,9 @@ import { CATALOG } from './fillers.js';
 import { TEMAS, pick } from './content.js';
 import { correctionPrompt, questionsPrompt, parseList, sendToClaude } from './claude.js';
 import * as store from './store.js';
+import { reportHTML, bindReport } from './report.js';
+import { fullReport, storedScores, legacyFeedback } from './insights.js';
+import { loadFreq, TYPES } from './lexicon.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
@@ -21,6 +24,9 @@ const fmtDate = (d) => new Date(d).toLocaleDateString('es', { day: 'numeric', mo
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 async function refresh() { sessions = await store.listSessions(); }
+const freqReady = loadFreq();
+// Puntajes y resumen completos (voz + lenguaje) para guardar con la toma
+async function finalize(a, ctx) { await freqReady; const R = fullReport(a, ctx); return { scores: storedScores(R.D), feedback: legacyFeedback(R.S) }; }
 const lastLibre = () => [...sessions].reverse().find((s) => s.analysis && s.analysis.hasWords && (s.kind === 'libre' || s.kind === 'archivo'));
 const streak = () => { const days = new Set(sessions.map((s) => new Date(s.date).toDateString())); let n = 0; const d = new Date(); if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1); while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1); } return n; };
 
@@ -49,8 +55,8 @@ function home() {
   const last = libres[libres.length - 1];
   const fb = last && last.feedback;
   const today = sessions.filter((s) => new Date(s.date).toDateString() === new Date().toDateString()).reduce((a, s) => a + (s.seconds || 0), 0) / 60;
-  const sug = fb && fb.exercise && EXERCISES[{ minuto: 'minuto', cambia: 'cambia', pausas: 'pausas', ritmo: 'ritmo', intenciones: 'intenciones', clave: 'clave', proyeccion: 'proyeccion', improvisa: 'prep' }[fb.exercise] || 'minuto'];
-  const sugId = sug ? Object.keys(EXERCISES).find((k) => EXERCISES[k] === sug) : 'minuto';
+  const exId = fb && fb.exercise ? (EXERCISES[fb.exercise] ? fb.exercise : { improvisa: 'prep' }[fb.exercise]) : null;
+  const sugId = exId && EXERCISES[exId] && exId !== 'libre' ? exId : 'minuto';
   app.innerHTML = `
   <header class="hero">
     <div class="hero-txt"><p class="kicker">Coach de oratoria</p><h1>${last ? 'Sigue entrenando tu voz' : 'Habla mejor, un poco cada día'}</h1>
@@ -95,7 +101,7 @@ function introView() {
   const { e, id } = current;
   const topicPick = id === 'libre';
   app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back" data-act="cancel">‹ Salir</a><h1>${esc(e.name)}</h1><p class="sub">${esc(e.desc)}</p></header>
-  ${topicPick ? `<section class="card"><label class="lbl" for="topic">Tema (opcional)</label><input id="topic" class="inp" placeholder="Déjalo vacío para uno al azar" maxlength="140"><p class="hint">O di lo que tengas que presentar: una exposición, una entrevista, un discurso.</p></section>` : ''}
+  ${topicPick ? `<section class="card"><label class="lbl" for="ctype">Tipo de discurso</label><select id="ctype" class="inp">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === (S.lastType || 'general') ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select><p class="hint">El informe juzga distinto una entrevista, una exposición o una conversación.</p></section><section class="card"><label class="lbl" for="topic">Tema (opcional)</label><input id="topic" class="inp" placeholder="Déjalo vacío para uno al azar" maxlength="140"><p class="hint">O di lo que tengas que presentar: una exposición, una entrevista, un discurso.</p></section>` : ''}
   <section class="card meta"><p>${current.built.takes.length > 1 ? `${current.built.takes.length} tomas cortas` : 'Una toma'} · motor: ${esc(ENGINES[engineNow()].name)}${(EXERCISES[id].needsWords && engineNow() === 'none') ? ' · <b>este ejercicio necesita transcripción</b>' : ''}</p></section>
   <button class="btn primary wide" data-act="begin">Empezar</button>`;
 }
@@ -182,13 +188,14 @@ async function processAll() {
   const seconds = results.reduce((x, r) => x + r.pcm.length / 16000, 0);
   const sid = uid();
   if (id === 'libre') {
-    const r = results[0]; const fb = feedback(r.a, r.sc);
-    const s = { id: sid, date: Date.now(), kind: 'libre', topic: current.opts.topic || '', analysis: r.a, scores: r.sc, feedback: fb, seconds };
+    const r = results[0]; const ctx = { type: current.opts.type || S.lastType || 'general', topic: current.opts.topic || '' }; const fin = await finalize(r.a, ctx);
+    const s = { id: sid, date: Date.now(), kind: 'libre', topic: current.opts.topic || '', ctx, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
     await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
   }
   const ex = e.evaluate(results, built);
   const main = results[results.length - 1];
-  const s = { id: sid, date: Date.now(), kind: id, analysis: main.a, scores: main.sc, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
+  const ctxE = { type: (built.ctxType) || 'general', topic: built.topic || '' }; const finE = await finalize(main.a, ctxE);
+  const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, analysis: main.a, scores: finE.scores, feedback: finE.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
   await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); await refresh();
   const prev = sessions.filter((x) => x.kind === id && x.ex && x.id !== sid).map((x) => x.ex.score);
   current = null;
@@ -214,7 +221,7 @@ async function retranscribe(id, eng) {
     const r = await analyzeTake(pcm, null, eng);
     if (!r) return;
     if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
-    s.analysis = r.a; s.scores = r.sc; if (s.feedback || s.kind === 'libre') s.feedback = feedback(r.a, r.sc);
+    s.analysis = r.a; const fin = await finalize(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '' }); s.scores = fin.scores; s.feedback = fin.feedback;
     await store.saveSession(s); await refresh();
   } finally { current = null; sessionView(id); }
 }
@@ -229,69 +236,26 @@ function confirmView(title, msg, yes, no) {
 async function sessionView(id) {
   const s = sessions.find((x) => x.id === id) || await store.getSession(id);
   if (!s) { location.hash = '#inicio'; return; }
-  const a = s.analysis, sc = s.scores, fb = s.feedback || feedback(a, sc);
-  const base = baseline(sessions);
-  const delta = (k, v) => (base && base[k] != null ? `<em class="${v >= base[k] ? 'up' : 'down'}">${v >= base[k] ? '+' : ''}${Math.round(v - base[k])}</em>` : '');
+  await freqReady;
+  const a = s.analysis;
+  if (!s.ctx) s.ctx = { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '' };
   const blob = await store.getAudio(id); const aurl = blob ? URL.createObjectURL(blob) : '';
-  // transcripción marcada
-  let tx = '';
-  if (a.hasWords) {
-    const marks = new Map(); for (const f of a.fillers) if (f.i >= 0) for (let k = 0; k < Math.max(1, f.n); k++) marks.set(f.i + k, f.kind);
-    const pauseAfter = new Map(); for (const p of a.pauses) { let j = -1; a.words.forEach((w, k) => { if (w.s < p.at - 0.05) j = k; }); if (j >= 0) pauseAfter.set(j, p); }
-    const ehAt = a.fillers.filter((f) => f.byEar);
-    tx = a.words.map((w, k) => {
-      const ehs = ehAt.filter((f) => f.t >= (a.words[k - 1] ? a.words[k - 1].e - 0.05 : -1) && f.t < w.s + 0.05).map(() => '<span class="tag fill" title="eh por sonido">eh</span>').join('');
-      const cls = marks.get(k); const p = pauseAfter.get(k);
-      return `${ehs}<span class="w${cls ? ' ' + (cls === 'estirada' ? 'str' : cls === 'repeticion' ? 'rep' : 'fill') : ''}" data-t="${w.s}">${esc(w.w)}</span>${p ? `<span class="pz ${p.kind === 'entre ideas' ? 'ok' : 'bad'}" title="pausa de ${p.len.toFixed(1)} s, ${p.kind}">${p.len >= 1 ? '‖' : '|'}</span>` : ''}`;
-    }).join(' ');
-  }
-  const cnt = {}; a.fillers.filter((f) => f.kind !== 'estirada').forEach((f) => { cnt[f.label] = (cnt[f.label] || 0) + 1; });
-  const fillList = Object.entries(cnt).sort((x, y) => y[1] - x[1]);
-  const prompt = a.hasWords ? correctionPrompt(a, sc) : '';
-  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">‹ Inicio</a><h1>Tu informe</h1><p class="sub">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.topic ? ' · ' + esc(s.topic) : ''}${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : ''}</p></header>
-  <section class="report-top">${scoreRing(sc.general, 132, 'Puntaje general')}
-    <div class="subs">${[['Fluidez', sc.fluidez], ['Ritmo', sc.ritmo], ['Expresividad', sc.expresividad], ['Proyección', sc.proyeccion], ['Seguridad', sc.seguridad]].map(([k, v]) => `<div class="sb"><span>${k}</span><div class="bar-s"><i style="width:${v}%"></i></div><b>${v}</b></div>`).join('')}${base ? `<p class="hint">Frente a tu punto de partida: general ${delta('general', sc.general)} · seguridad ${delta('seguridad', sc.seguridad)}</p>` : ''}</div></section>
-  ${a.snr < 15 ? '<section class="card warn"><p>Había bastante ruido de fondo: algunas medidas pueden fallar. Si puedes, graba en un lugar más tranquilo.</p></section>' : ''}
-  <section class="three">
-    <div class="card good"><h3>Lo mejor</h3><p>${esc(fb.best.text)}</p></div>
-    ${fb.worst ? `<div class="card bad"><h3>Lo que más te frena</h3><p>${esc(fb.worst.text)}</p></div>` : ''}
-    <div class="card"><h3>Para practicar</h3><p>${esc((EXERCISES[{ minuto: 'minuto', cambia: 'cambia', pausas: 'pausas', ritmo: 'ritmo', intenciones: 'intenciones', clave: 'clave', proyeccion: 'proyeccion', improvisa: 'prep' }[fb.exercise] || 'minuto'] || {}).name || '')}</p><div class="row2"><button class="btn primary" data-go="ex:${{ minuto: 'minuto', cambia: 'cambia', pausas: 'pausas', ritmo: 'ritmo', intenciones: 'intenciones', clave: 'clave', proyeccion: 'proyeccion', improvisa: 'prep' }[fb.exercise] || 'minuto'}">Practicar</button>${a.hasWords ? '<button class="btn" data-go="ex:repite">Repetir la frase más floja</button>' : ''}</div></div>
-  </section>
-  ${fb.others && fb.others.length ? `<section class="card"><h3>También</h3><ul class="lines">${fb.others.map((o) => `<li>${esc(o.text)}</li>`).join('')}</ul></section>` : ''}
-  ${aurl ? `<section class="card"><audio id="aud" src="${aurl}" controls preload="metadata"></audio>${a.hasWords ? '<p class="hint">Toca cualquier palabra para oír ese momento. <span class="w fill">rojo</span> muletilla · <span class="w str">ámbar</span> sílaba estirada · <span class="pz bad">|</span> pausa de duda · <span class="pz ok">|</span> pausa entre ideas</p>' : ''}</section>` : ''}
-  ${blob ? retxCard(a) : ''}
-  ${a.hasWords ? `<section class="card tx" id="tx">${tx}</section>` : '<section class="card"><p>Esta toma no tiene transcripción, así que muestro solo lo que se mide por el sonido.</p></section>'}
-  <section class="card"><h3>Cómo sonó tu tono</h3><canvas id="contour" height="120"></canvas><p class="hint">Línea: tono. Barras grises: volumen. Franjas rojas: pausas de duda o a mitad de frase. Mientras más sube y baja la línea en las palabras importantes, menos plano suena.</p></section>
-  <section class="nums">
-    <div><b>${a.rate.wpm || '–'}</b><span>palabras por minuto</span></div>
-    <div><b>${a.rate.sps}</b><span>sílabas por segundo</span></div>
-    <div><b>${a.counts.muletillas + a.counts.rellenos}</b><span>muletillas y "eh"</span></div>
-    <div><b>${a.pauses.filter((p) => p.kind !== 'entre ideas').length}</b><span>pausas de duda</span></div>
-    <div><b>${a.pitch.sdSt}</b><span>variedad de tono (semitonos)</span></div>
-    <div><b>${a.finals.statements ? `${a.finals.rising}/${a.finals.statements}` : '–'}</b><span>afirmaciones que terminan subiendo</span></div>
-  </section>
-  ${fillList.length ? `<section class="card"><h3>Tus muletillas</h3><div class="chips">${fillList.map(([k, v]) => `<span class="chip">${esc(k)} <b>${v}</b></span>`).join('')}</div></section>` : ''}
-  ${a.clean ? `<section class="card"><h3>Tu texto sin muletillas</h3><p class="clean">${esc(a.clean)}</p><div class="row2"><button class="btn" data-act="say">Escucharlo</button><button class="btn" data-act="copyclean">Copiar</button></div></section>` : ''}
-  ${a.hasWords ? `<section class="card claude"><h3>Corrección a fondo con Claude</h3><p>Para que te reordene las ideas y te dé consejos con tus propias palabras. Usa <b>un solo mensaje</b> de tu Claude (unas ${prompt.split(/\s+/).length} palabras), y la respuesta viene corta.</p><details><summary>Ver lo que se envía</summary><pre class="prompt">${esc(prompt)}</pre></details><button class="btn primary" data-act="claude">Copiar y abrir Claude</button><p class="hint">Si el mensaje no aparece escrito en Claude, pégalo (mantén presionado y elige Pegar).</p></section>` : ''}
+  const b0 = baseline(sessions); const base = b0 && b0.dims ? b0.dims : null;
+  const prompt = a.hasWords ? correctionPrompt(a, s.scores, s.ctx, fullReport(a, s.ctx).S) : '';
+  const exLine = s.ex ? `<section class="card"><h3>${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Ejercicio')}: ${s.ex.score}/100</h3><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
+  const actions = `<div class="row2"><button class="btn" data-go="ex:repite" ${a.hasWords ? '' : 'disabled'}>Repetir la frase más floja</button><button class="btn" data-go="ex:libre">Otra toma</button></div>`;
+  const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions });
+  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">‹ Inicio</a><h1>Tu informe</h1><p class="sub">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.topic && s.kind !== 'libre' ? ' · ' + esc(s.topic) : ''}${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : ''}</p></header>
+  <div id="rep">${html}</div>
   <div class="row2"><button class="btn primary" data-go="ex:libre">Otra toma</button><button class="btn ghost" data-del="${id}">Borrar esta toma</button></div>`;
-  current = { view: 'session', s, prompt };
-  drawContour(a);
-  const aud = $('#aud'); const txEl = $('#tx');
-  if (txEl && aud) txEl.addEventListener('click', (ev) => { const w = ev.target.closest('[data-t]'); if (!w) return; aud.currentTime = Math.max(0, +w.dataset.t - 0.4); aud.play(); });
+  const root = $('#rep');
+  bindReport(root, { audioUrl: aurl, a, F: R.F, onCtx: async (ctx) => {
+    const y = scrollY; s.ctx = ctx; S.lastType = ctx.type; store.saveSettings(S);
+    const fin = await finalize(a, ctx); s.scores = fin.scores; s.feedback = fin.feedback; await store.saveSession(s); await refresh();
+    await sessionView(id); scrollTo(0, y);
+  } });
   current = { view: 'session', s, prompt }; current.busy = false;
 }
-function drawContour(a) {
-  const c = $('#contour'); if (!c) return; const W = c.clientWidth || 320; c.width = W * devicePixelRatio; c.height = 120 * devicePixelRatio; const g = c.getContext('2d'); g.scale(devicePixelRatio, devicePixelRatio);
-  const pts = a.contour; if (!pts.length) return; const T = pts[pts.length - 1][0] || 1;
-  const vs = pts.filter((p) => p[1] != null).map((p) => p[1]); const lo = Math.min(...vs) - 1, hi = Math.max(...vs) + 1;
-  const css = getComputedStyle(document.body);
-  g.fillStyle = css.getPropertyValue('--line'); for (const p of pts) { const h = Math.max(0, (p[2] + 60) * 1.4); g.fillRect((p[0] / T) * W, 120 - h * 0.6, 2, h * 0.6); }
-  g.strokeStyle = css.getPropertyValue('--accent'); g.lineWidth = 2; g.beginPath(); let on = false;
-  for (const p of pts) { if (p[1] == null) { on = false; continue; } const x = (p[0] / T) * W, y = 110 - ((p[1] - lo) / (hi - lo || 1)) * 100; if (!on) { g.moveTo(x, y); on = true; } else g.lineTo(x, y); }
-  g.stroke();
-  g.globalAlpha = 0.35; g.fillStyle = css.getPropertyValue('--bad'); for (const p of a.pauses) if (p.kind !== 'entre ideas') g.fillRect((p.at / T) * W, 0, Math.max(2, (p.len / T) * W), 120); g.globalAlpha = 1;
-}
-
 // ---------- progreso ----------
 function progressView() {
   const L = sessions.filter((s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo'));
@@ -399,8 +363,8 @@ async function runLLM() {
 async function analyzeFile(file) {
   current = { busy: true }; busyView('Abriendo el archivo', file.name);
   try {
-    const pcm = await decodeFile(file); const { a, sc } = await analyzeTake(pcm, null); const fb = feedback(a, sc); const sid = uid();
-    await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, analysis: a, scores: sc, feedback: fb, seconds: pcm.length / 16000 });
+    const pcm = await decodeFile(file); const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '' }; const fin = await finalize(a, ctx);
+    await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, ctx, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 });
     await store.saveAudio(sid, wavBlob(pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid;
   } catch (err) { console.error(err); current = null; toast('No pude abrir ese archivo.'); route(); }
 }
@@ -413,7 +377,7 @@ document.addEventListener('click', async (ev) => {
   const del = ev.target.closest('[data-del]'); if (del) { if (await confirmView('¿Borrar esta toma?', 'Se borran sus medidas y su audio.', 'Borrar', 'Cancelar')) { await store.deleteSession(del.dataset.del); await refresh(); location.hash = '#inicio'; } return; }
   const lab = ev.target.closest('[data-lab]'); if (lab) { runLab(lab.dataset.lab); return; }
   const act = ev.target.closest('[data-act]'); if (!act) return; const a = act.dataset.act;
-  if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value; if (t) { current.opts.topic = t; current.built = current.e.build({ topic: t }); } } takeView(); return; }
+  if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value; const ty = ($('#ctype') || {}).value; if (ty) { current.opts.type = ty; S.lastType = ty; store.saveSettings(S); } if (t) { current.opts.topic = t; current.built = current.e.build({ topic: t }); } else { const m = (current.built.takes[0].html || '').match(/<p class="topic">([^<]+)<\/p>/); if (m) current.opts.topic = m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"'); } } takeView(); return; }
   if (a === 'rec') { beginTake(); return; }
   if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; return; }
   if (a === 'file') { $('#file').click(); return; }
