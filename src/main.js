@@ -159,11 +159,11 @@ async function analyzeTake(pcm, take, force) {
   let eng = force || (take && take.noAsr ? 'none' : engineNow());
   if (eng === 'parakeet' && !parakeetCached() && !S.askedPk) {
     const ok = await confirmView('¿Bajo el reconocedor preciso?', `Pesa unos 700 MB y se baja una sola vez. Conviene con wifi. Si prefieres, uso el rápido (39 MB).`, 'Bajarlo', 'Usar el rápido');
-    S.askedPk = true; if (!ok) { S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
+    S.askedPk = true; if (!ok) { if (force) return null; S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
   }
   if (eng === 'whisper' && !whisperCached() && !S.askedWh) {
     const ok = await confirmView('¿Bajo el reconocedor equilibrado?', 'Pesa unos 240 MB y se baja una sola vez. Te entiende mucho mejor que el rápido. Conviene con wifi. Si prefieres, uso el rápido (39 MB).', 'Bajarlo', 'Usar el rápido');
-    S.askedWh = true; if (!ok) { S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
+    S.askedWh = true; if (!ok) { if (force) return null; S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
   }
   let tr = { words: [], punct: false, engine: eng };
   if (eng !== 'none') {
@@ -211,8 +211,9 @@ async function retranscribe(id, eng) {
   current = { busy: true };
   try {
     const r = await analyzeTake(pcm, null, eng);
+    if (!r) return;
     if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
-    s.analysis = r.a; s.scores = r.sc; if (s.kind === 'libre') s.feedback = feedback(r.a, r.sc);
+    s.analysis = r.a; s.scores = r.sc; if (s.feedback || s.kind === 'libre') s.feedback = feedback(r.a, r.sc);
     await store.saveSession(s); await refresh();
   } finally { current = null; sessionView(id); }
 }
@@ -259,7 +260,7 @@ async function sessionView(id) {
   ${aurl ? `<section class="card"><audio id="aud" src="${aurl}" controls preload="metadata"></audio>${a.hasWords ? '<p class="hint">Toca cualquier palabra para oír ese momento. <span class="w fill">rojo</span> muletilla · <span class="w str">ámbar</span> sílaba estirada · <span class="pz bad">|</span> pausa de duda · <span class="pz ok">|</span> pausa entre ideas</p>' : ''}</section>` : ''}
   ${blob ? retxCard(a) : ''}
   ${a.hasWords ? `<section class="card tx" id="tx">${tx}</section>` : '<section class="card"><p>Esta toma no tiene transcripción, así que muestro solo lo que se mide por el sonido.</p></section>'}
-  <section class="card"><h3>Cómo sonó tu tono</h3><canvas id="contour" height="120"></canvas><p class="hint">Línea: tono. Barras grises: volumen. Mientras más sube y baja la línea en las palabras importantes, menos plano suena.</p></section>
+  <section class="card"><h3>Cómo sonó tu tono</h3><canvas id="contour" height="120"></canvas><p class="hint">Línea: tono. Barras grises: volumen. Franjas rojas: pausas de duda o a mitad de frase. Mientras más sube y baja la línea en las palabras importantes, menos plano suena.</p></section>
   <section class="nums">
     <div><b>${a.rate.wpm || '–'}</b><span>palabras por minuto</span></div>
     <div><b>${a.rate.sps}</b><span>sílabas por segundo</span></div>
@@ -287,7 +288,7 @@ function drawContour(a) {
   g.strokeStyle = css.getPropertyValue('--accent'); g.lineWidth = 2; g.beginPath(); let on = false;
   for (const p of pts) { if (p[1] == null) { on = false; continue; } const x = (p[0] / T) * W, y = 110 - ((p[1] - lo) / (hi - lo || 1)) * 100; if (!on) { g.moveTo(x, y); on = true; } else g.lineTo(x, y); }
   g.stroke();
-  g.fillStyle = css.getPropertyValue('--bad'); for (const p of a.pauses) if (p.kind !== 'entre ideas') g.fillRect((p.at / T) * W, 0, 2, 120);
+  g.globalAlpha = 0.35; g.fillStyle = css.getPropertyValue('--bad'); for (const p of a.pauses) if (p.kind !== 'entre ideas') g.fillRect((p.at / T) * W, 0, Math.max(2, (p.len / T) * W), 120); g.globalAlpha = 1;
 }
 
 // ---------- progreso ----------
