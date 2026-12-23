@@ -26,7 +26,7 @@ const GEN = {
     () => `Convence a ${R(PUBLICO)} de que ${R(AFIRMA)}`,
     () => { const [x, y] = R(PAR); return `¿Qué prefieres: ${x} o ${y}? Defiende tu elección`; },
     () => `Un consejo sobre ${R(AREAS)} para ${R(PUBLICO)}`,
-    () => `Describe ${R(LUGARES)} para que alguien lo imagine con los ojos cerrados`,
+    () => `Describe ${R(LUGARES)} con todos los detalles: colores, sonidos y olores`,
     () => R(PREGS),
     () => `Da tres razones de por qué ${R(AFIRMA)}`,
     () => `¿Qué aprendiste de ${R(RECUERDOS).replace(/^la |^el |^un |^una /, (m) => m)}?`,

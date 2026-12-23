@@ -51,10 +51,10 @@ button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:tra
 .mic .orb-s{width:58px;height:58px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--grad);color:#05060b;box-shadow:0 0 30px rgba(34,211,238,.45);animation:breathe 3s ease-in-out infinite}
 @keyframes breathe{50%{box-shadow:0 0 44px rgba(139,92,246,.6)}}
 .mic .orb-s .ico{width:28px;height:28px}
-.mic b{display:block;font:650 21px Grotesk,sans-serif}.mic span{color:var(--mute);font-size:14px}
+.mic b{display:block;font:650 21px Grotesk,sans-serif;color:var(--ink)}.mic .t{color:var(--mute);font-size:14px}
 .today{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;text-align:left;width:100%;cursor:pointer}
 .today .ic,.tile .ic{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:linear-gradient(140deg,rgba(34,211,238,.18),rgba(139,92,246,.22));color:var(--c1)}
-.today b{display:block;font:650 17px Grotesk,sans-serif}.today span{color:var(--mute);font-size:14px}
+.today b{display:block;font:650 17px Grotesk,sans-serif;color:var(--ink)}.today .t{color:var(--mute);font-size:14px}
 .today .why{grid-column:1/-1;font-size:14px;color:#cfd5f2;margin:0}
 .quick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .qa{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border-radius:18px;background:var(--glass);border:1px solid var(--edge);text-align:left}
@@ -251,3 +251,5 @@ audio{display:none}
 details.retx summary{cursor:pointer;color:var(--mute);font-size:.92rem}details.retx[open] summary{margin-bottom:10px}
 .lbl small,h3 small{font-weight:500;color:var(--mute);text-transform:none;letter-spacing:0}
 @media (prefers-reduced-motion:reduce){*,body::before{animation:none!important;transition:none!important}}
+.badges .inst{min-height:34px;padding:6px 12px;border-radius:999px;background:var(--grad);color:#05060b;border:none;font:650 13px Grotesk,sans-serif}.badges .inst .ico{width:16px;height:16px}
+#topic{resize:none;line-height:1.35}

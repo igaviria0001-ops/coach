@@ -23,6 +23,18 @@ let S = store.settings();
 // Desde esta versión el Equilibrado es el motor para todo (celular y computador)
 if (!S.v2) { S.engine = 'auto'; S.askedWh = false; S.v2 = true; store.saveSettings(S); }
 let sessions = [];
+// Instalar la app: Android y computador usan el aviso del navegador; en iPhone se explica cómo agregarla
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; document.querySelectorAll('.inst').forEach((b) => { b.hidden = false; }); });
+addEventListener('appinstalled', () => { installEvt = null; document.querySelectorAll('.inst').forEach((b) => { b.hidden = true; }); toast('App instalada'); });
+const installBtn = (cls = '') => (standalone() ? '' : `<button class="btn small inst ${cls}" data-act="install">${icon('upload')} Instalar</button>`);
+async function doInstall() {
+  if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if (r && r.outcome === 'accepted') installEvt = null; return; }
+  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const msg = ios ? 'En Safari, toca el botón Compartir (el cuadrado con la flecha hacia arriba) y luego "Agregar a inicio". Si estás en otro navegador, abre esta página en Safari.' : 'Abre el menú del navegador (los tres puntos ⋮) y elige "Instalar app" o "Agregar a la pantalla de inicio". Si no aparece, recarga la página y vuelve a tocar Instalar.';
+  await confirmView('Instalar el Coach', msg, 'Entendido', 'Cerrar');
+}
 let current = null; // flujo de ejercicio en curso
 const toast = (m, ms = 2600) => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), ms); };
 const engineNow = () => (S.engine === 'auto' ? autoEngine() : S.engine);
@@ -83,11 +95,11 @@ function home() {
   const minis = avg ? DIMS.filter((d) => avg[d.id] != null).slice(0, 10).map((d) => `<div class="mini"><i><b style="width:${avg[d.id]}%"></b></i>${esc(d.name)}</div>`).join('') : '';
   app.innerHTML = `
   <header class="top"><div><p class="kicker">Coach de oratoria</p><h1>${last ? 'Hola de nuevo' : 'Habla mejor'}</h1></div>
-    <div class="badges"><span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
+    <div class="badges">${installBtn()}<span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
   ${last ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${avg.general >= 80 ? 'Vas muy bien' : avg.general >= 65 ? 'Vas mejorando' : 'Estás construyendo tu base'}</h2><p class="sub">Promedio de tus últimas ${Math.min(5, L.length)} tomas.</p><div class="minis">${minis}</div></div></section>`
     : `<section class="card"><h2>Tu entrenador de voz, en tu teléfono</h2><p class="sub">Grabas, la app escucha cómo hablas (muletillas, ritmo, tono, vocabulario, coherencia) y te dice qué mejorar con los momentos exactos para escucharlo. Todo queda en tu equipo.</p></section>`}
-  <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span>Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
-  <section class="card"><p class="kicker">Entrenamiento de hoy</p><button class="today" data-go="ex:${plan.ex}" style="background:none;border:none;padding:0;color:inherit"><span class="ic">${icon(CAT_ICON[(CATEGORIES.find((c) => c.ids.includes(plan.ex)) || {}).id] || 'train')}</span><span><b>${esc(pe.name)}</b><span>${esc(pe.trains)} · ${pe.min} min</span></span><p class="why">${esc(plan.why)}</p></button></section>
+  <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span class="t">Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
+  <section class="card"><p class="kicker">Entrenamiento de hoy</p><button class="today" data-go="ex:${plan.ex}" style="background:none;border:none;padding:0;color:inherit"><span class="ic">${icon(CAT_ICON[(CATEGORIES.find((c) => c.ids.includes(plan.ex)) || {}).id] || 'train')}</span><span><b>${esc(pe.name)}</b><span class="t">${esc(pe.trains)} · ${pe.min} min</span></span><p class="why">${esc(plan.why)}</p></button></section>
   <section class="quick"><button class="qa" data-act="surprise">${icon('shuffle')}<b>Sorpresa</b><span>Un entrenamiento al azar que no hayas hecho hace poco</span></button><button class="qa" data-act="file">${icon('upload')}<b>Analizar un audio</b><span>Un video o audio que ya grabaste</span></button></section>
   <input type="file" id="file" accept="audio/*,video/*" hidden>
   ${last && last.feedback && last.feedback.worst ? `<section class="card"><p class="kicker">Lo que más te frena</p><p>${esc(last.feedback.worst.text)}</p><a class="btn small" href="#sesion/${last.id}">Ver mi último informe</a></section>` : ''}
@@ -130,7 +142,7 @@ function introView() {
     if (!current.opts.topic) current.opts.topic = (S.topics || []).length && Math.random() < 0.3 ? pick(S.topics) : freshTopic();
     app.innerHTML = `<header class="bar"><a href="#inicio" class="back" data-act="cancel">${icon('back')} Salir</a><p class="kicker">Hablar libre</p><h1>Prepara tu toma</h1></header>
     <section class="card"><label class="lbl">Cómo lo vas a hacer</label><div class="seg" id="imode">${['improvisado', 'preparado'].map((k) => `<button data-v="${k}" class="${k === mode ? 'on' : ''}">${MODES[k].name}</button>`).join('')}</div><p class="seg-d" id="imoded">${esc(MODES[mode].desc)} ${mode === 'improvisado' ? 'La app es más paciente con las pausas y te pide una idea clara con razón y ejemplo.' : 'La app espera un buen inicio, un cierre claro y menos dudas.'}</p></section>
-    <section class="card"><label class="lbl" for="topic">Tema</label><div class="topicbox"><input id="topic" class="inp" value="${esc(current.opts.topic)}" maxlength="160"><button class="dice" data-act="dice" aria-label="Otro tema">${icon('dice')}</button></div><p class="hint">Toca el dado para otro tema, o escribe el tuyo: la app mide si te mantienes en él.</p></section>
+    <section class="card"><label class="lbl" for="topic">Tema</label><div class="topicbox"><textarea id="topic" class="inp" rows="2" maxlength="160">${esc(current.opts.topic)}</textarea><button class="dice" data-act="dice" aria-label="Otro tema">${icon('dice')}</button></div><p class="hint">Toca el dado para otro tema, o escribe el tuyo: la app mide si te mantienes en él.</p></section>
     <section class="card"><label class="lbl">Tipo de discurso</label><div class="typegrid" id="itype">${Object.entries(TYPES).map(([k, t]) => `<button data-v="${k}" class="${k === type ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div></section>
     ${warn}<button class="btn primary wide" data-act="begin">${icon('mic')} Empezar</button>`;
     return;
@@ -368,6 +380,7 @@ function historyView() {
 function settingsView() {
   const eng = S.engine;
   app.innerHTML = `<header class="bar"><p class="kicker">Ajustes</p><h1>Tu coach, a tu medida</h1></header>
+  ${standalone() ? '' : `<section class="card"><h3>${icon('upload')} Instalar la app</h3><p class="hint">Queda en tu pantalla de inicio, abre como una app y funciona sin internet.</p><button class="btn primary wide" data-act="install">Instalar</button></section>`}
   <section class="card"><h3>Pasar la voz a texto</h3>
     ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
     <p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
@@ -461,6 +474,7 @@ document.addEventListener('click', async (ev) => {
   const act = ev.target.closest('[data-act]'); if (!act) return; const a = act.dataset.act;
   if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value.trim(); current.opts.topic = t || current.opts.topic; current.built = current.e.build({ topic: current.opts.topic }); S.lastType = current.opts.type; S.lastMode = current.opts.mode; store.saveSettings(S); } takeView(); return; }
   if (a === 'dice') { const b = act; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); const kind = { debate: 'opinion', exposicion: 'explicar', historia: 'historia', venta: 'venta', entrevista: 'pregunta' }[current.opts.type] || 'libre'; current.opts.topic = freshTopic(kind); $('#topic').value = current.opts.topic; return; }
+  if (a === 'install') { doInstall(); return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
   if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; return; }
