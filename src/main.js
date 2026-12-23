@@ -203,6 +203,7 @@ function retxCard(a) {
   const others = ['whisper', 'parakeet', 'vosk'].filter((k) => k !== a.engine);
   const btns = others.map((k) => `<button class="btn${a.asrDoubt && k === 'whisper' ? ' primary' : ''}" data-retx="${k}">${esc(ENGINES[k].name)}</button>`).join('');
   if (a.asrDoubt) return `<section class="card warn"><h3>Puede que no te haya entendido bien</h3><p>El reconocedor rápido dudó en muchas palabras, así que las muletillas y el texto pueden estar mal. Vuelve a pasar esta misma toma a texto con otro motor: tus medidas de ritmo, tono y volumen no cambian.</p><div class="row2">${btns}</div></section>`;
+  if (a.engine === 'vosk') return `<section class="card warn"><h3>¿El texto es lo que dijiste?</h3><p>Esta toma la pasó a texto el reconocedor rápido, que se equivoca seguido con el micrófono del celular o al hablar natural. Si ves palabras raras, pásala con el Equilibrado: tus medidas de ritmo, tono y volumen no cambian.</p><div class="row2">${btns.replace('class="btn" data-retx="whisper"', 'class="btn primary" data-retx="whisper"')}</div></section>`;
   return `<details class="card retx"><summary>¿El texto no es lo que dijiste? Pásalo a texto con otro motor</summary><div class="row2">${btns}</div></details>`;
 }
 async function retranscribe(id, eng) {
