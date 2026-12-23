@@ -5,7 +5,7 @@ function db() {
   if (!dbp) dbp = new Promise((res, rej) => { const r = indexedDB.open(DB, V); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('sessions')) d.createObjectStore('sessions', { keyPath: 'id' }); if (!d.objectStoreNames.contains('audio')) d.createObjectStore('audio'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   return dbp;
 }
-const tx = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode); const s = t.objectStore(store); const out = fn(s); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); }); };
+const tx = async (store, mode, fn, strict) => { const d = await db(); return new Promise((res, rej) => { let t; try { t = d.transaction(store, mode, strict ? { durability: 'strict' } : undefined); } catch (e) { t = d.transaction(store, mode); } const s = t.objectStore(store); const out = fn(s); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); }); };
 
 export const saveSession = (s) => tx('sessions', 'readwrite', (st) => st.put(s));
 export const deleteSession = async (id) => { await tx('sessions', 'readwrite', (st) => st.delete(id)); await tx('audio', 'readwrite', (st) => st.delete(id)); };
@@ -19,10 +19,24 @@ export async function saveAudio(id, blob) {
 }
 export const getAudio = (id) => tx('audio', 'readonly', (st) => st.get(id));
 // Toma pendiente: se guarda antes de analizar, así nunca se pierde aunque el navegador se cierre
-export async function savePending(meta, blobs) { for (let i = 0; i < blobs.length; i++) await tx('audio', 'readwrite', (st) => st.put(blobs[i], 'pending-' + i)); try { localStorage.setItem('coach-pending', JSON.stringify({ ...meta, n: blobs.length, date: Date.now() })); } catch (e) { void e; } }
-export function pendingMeta() { try { return JSON.parse(localStorage.getItem('coach-pending') || 'null'); } catch (e) { return null; } }
-export async function pendingBlobs(n) { const out = []; for (let i = 0; i < n; i++) out.push(await getAudio('pending-' + i)); return out; }
-export async function clearPending() { const m = pendingMeta(); localStorage.removeItem('coach-pending'); for (let i = 0; i < ((m && m.n) || 6); i++) await tx('audio', 'readwrite', (st) => st.delete('pending-' + i)); }
+// La toma que aún no se ha analizado: audio y datos van juntos en IndexedDB, escritos a disco de una (durability strict),
+// para que sobreviva aunque el navegador se cierre a la fuerza. localStorage solo es un aviso rápido.
+let pend = null;
+export async function savePending(meta, blobs) {
+  const m = { ...meta, n: blobs.length, date: Date.now() };
+  await tx('audio', 'readwrite', (st) => st.put({ meta: m, blobs }, 'pending-take'), true);
+  pend = m; try { localStorage.setItem('coach-pending', JSON.stringify(m)); } catch (e) { void e; }
+}
+// Al abrir: lo que diga el disco manda (por si localStorage no alcanzó a guardarse antes del cierre)
+export async function loadPending() {
+  try { const r = await getAudio('pending-take'); pend = r && r.meta ? r.meta : null; } catch (e) { pend = pendingLS(); }
+  try { if (pend) localStorage.setItem('coach-pending', JSON.stringify(pend)); else localStorage.removeItem('coach-pending'); } catch (e) { void e; }
+  return pend;
+}
+const pendingLS = () => { try { return JSON.parse(localStorage.getItem('coach-pending') || 'null'); } catch (e) { return null; } };
+export function pendingMeta() { return pend || pendingLS(); }
+export async function pendingBlobs() { const r = await getAudio('pending-take'); if (r && r.blobs) return r.blobs; const m = pendingLS(); const out = []; for (let i = 0; i < ((m && m.n) || 0); i++) out.push(await getAudio('pending-' + i)); return out; }
+export async function clearPending() { pend = null; localStorage.removeItem('coach-pending'); await tx('audio', 'readwrite', (st) => st.delete('pending-take')); for (let i = 0; i < 6; i++) await tx('audio', 'readwrite', (st) => st.delete('pending-' + i)); }
 
 const DEF = { engine: 'auto', liveFiller: 'off', fillers: {}, custom: [], minutesGoal: 10, name: '', askedPk: false, askedWh: false };
 export function settings() { try { return { ...DEF, ...JSON.parse(localStorage.getItem('coach-settings') || '{}') }; } catch { return { ...DEF }; } }

@@ -2,7 +2,8 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine } from './asr.js';
+import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize } from './asr.js';
+import { onMem, resetPeak } from './ml.js';
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { pick } from './content.js';
@@ -23,6 +24,9 @@ let S = store.settings();
 // Desde esta versión el Equilibrado es el motor para todo (celular y computador)
 if (!S.v2) { S.engine = 'auto'; S.askedWh = false; S.v2 = true; store.saveSettings(S); }
 let sessions = [];
+// Diagnóstico (solo para pruebas): ?diag=1 muestra la memoria de los modelos; ?phone=1 simula un celular; ?wh=base usa el Whisper liviano
+{ const q = new URLSearchParams(location.search); for (const [k, ls] of [['diag', 'diag'], ['phone', 'force-phone']]) if (q.has(k)) { if (q.get(k) === '1') localStorage.setItem(ls, '1'); else localStorage.removeItem(ls); } if (q.has('wh')) localStorage.setItem('wh-size', q.get('wh') === 'base' ? 'base' : 'small'); applyMlCfg(); }
+if (localStorage.getItem('diag') === '1') { onMem((now, peak) => { let d = document.getElementById('diag'); if (!d) { d = document.createElement('div'); d.id = 'diag'; d.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;background:#000c;color:#0f0;font:12px monospace;padding:4px 6px;border-radius:6px'; document.body.appendChild(d); } d.textContent = `wasm ${Math.round(now / 1048576)} MB · pico ${Math.round(peak / 1048576)} MB · ${whSize()} · ${isPhone() ? 'cel' : 'pc'}`; localStorage.setItem('diag-peak', String(Math.round(peak / 1048576))); }); }
 // Instalar la app: Android y computador usan el aviso del navegador; en iPhone se explica cómo agregarla
 let installEvt = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -123,10 +127,16 @@ function exercisesView(filter = S.exCat || 'all') {
 // ---------- flujo de un ejercicio ----------
 async function startExercise(id, opts = {}) {
   const e = EXERCISES[id];
+  // Nunca se pisa una toma sin analizar: primero se decide qué hacer con ella
+  if (store.pendingMeta()) {
+    const ok = await confirmView('Tienes una toma sin analizar', 'Tu última grabación está guardada porque el análisis no alcanzó a terminar. ¿La analizo antes de grabar otra?', 'Analizarla ahora', 'Descartarla y grabar otra');
+    if (ok) { resumePending(); return; }
+    await store.clearPending();
+  }
   if (e.options && opts.option == null) return optionsView(id);
   const built = e.build({ last: lastLibre(), topic: opts.topic, option: opts.option, ownQuestions: S.questions || [] });
   if (built.error) { app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><h1>${esc(e.name)}</h1></header><section class="card"><p>${esc(built.error)}</p><button class="btn primary" data-go="ex:libre">Hablar libre</button></section>`; return; }
-  current = { id, e, built, i: 0, results: [], opts };
+  current = { id, e, built, i: 0, results: [], opts, run: uid() };
   introView();
 }
 function optionsView(id) {
@@ -208,7 +218,7 @@ async function stopTake() {
   if (pcm.length / 16000 < (t.minSec || 1)) { toast('La toma quedó muy corta. Intenta otra vez.'); return takeView(); }
   current.results[current.i] = { pcm, take: t };
   // se guarda apenas termina, por si el navegador se cierra después
-  try { await store.savePending({ id: current.id, opts: current.opts, built: current.built }, current.results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma', err); }
+  try { await store.savePending({ id: current.id, run: current.run, opts: current.opts, built: current.built }, current.results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma', err); toast('Ojo: no pude guardar la grabación en el equipo.', 4000); }
   current.i++;
   if (current.i < current.built.takes.length) return takeView();
   await processAll();
@@ -382,11 +392,11 @@ async function runPrepare() {
 // Retomar una toma que quedó guardada sin analizar (por ejemplo, si el navegador se cerró)
 async function resumePending() {
   const m = store.pendingMeta(); if (!m) return;
-  const blobs = await store.pendingBlobs(m.n); if (blobs.some((b) => !b)) { await store.clearPending(); toast('No encontré la grabación.'); home(); return; }
+  const blobs = await store.pendingBlobs(); if (blobs.some((b) => !b)) { await store.clearPending(); toast('No encontré la grabación.'); home(); return; }
   const e = EXERCISES[m.id];
   if (m.id === 'archivo' || !e) { current = { busy: true }; const pcm = await decodeFile(new File([blobs[0]], 'toma.wav')); try { const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx); await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: m.name || 'Audio', ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 }); await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); } return; }
   const results = []; for (let i = 0; i < blobs.length; i++) results.push({ pcm: await decodeFile(new File([blobs[i]], 'toma.wav')), take: m.built.takes[i] });
-  current = { id: m.id, e, built: m.built, i: results.length, results, opts: m.opts || {}, resumed: true };
+  current = { id: m.id, e, built: m.built, i: results.length, results, opts: m.opts || {}, resumed: true, run: m.run || uid() };
   if (results.length < m.built.takes.length) { takeView(); return; } // entrenamiento a medias: sigue en la toma que falta
   try { await processAll(); } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); }
 }
@@ -526,7 +536,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
-  if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; store.clearPending(); return; }
+  if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); const m = store.pendingMeta(); if (current && current.run && m && m.run === current.run) store.clearPending(); current = null; return; }
   if (a === 'file') { $('#file').click(); return; }
   if (a === 'say' && current && current.s) { const u = new SpeechSynthesisUtterance(current.s.analysis.clean); u.lang = 'es'; const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v; speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
   if (a === 'copyclean' && current && current.s) { try { await navigator.clipboard.writeText(current.s.analysis.clean); toast('Copiado'); } catch { toast('No pude copiar'); } return; }
@@ -554,4 +564,5 @@ document.addEventListener('input', (ev) => { if (ev.target.id === 'goal') $('#go
 
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-refresh().then(route);
+// Al abrir: si quedó una toma sin analizar (por ejemplo, porque el navegador se cerró), se muestra en el inicio
+(async () => { await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();

@@ -1,24 +1,28 @@
 // Trabajador aparte para los modelos pesados (Whisper y el analizador de sentido): así la pantalla no se congela
 // y la barra de progreso avanza de verdad mientras el modelo piensa.
+import { wasmBytes } from './memhook.js';
 import { pipeline, env } from '@huggingface/transformers';
 
-let base = '';
+let base = '', cfg = {};
 const models = {};
+let peak = 0; const tick = () => { const b = wasmBytes(); if (b > peak) peak = b; return b; };
+setInterval(() => { const b = tick(); if (b) postMessage({ type: 'mem', now: b, peak }); }, 400);
 const hc = self.navigator && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 2;
 
-function setup(b) {
-  if (base) return; base = b;
+function setup(b, c) {
+  if (base) return; base = b; cfg = c || {};
   env.allowLocalModels = false;
   env.backends.onnx.wasm.wasmPaths = new URL('ort-tf/', base).href;
   // varios hilos solo si la página está aislada (el service worker pone COOP/COEP); si no, uno
-  const phone = /Android|iPhone|iPad|Mobile/i.test(self.navigator ? navigator.userAgent : '');
-  env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(phone ? 2 : 4, hc - 1)) : 1;
+  // en el celular, un solo hilo: cada hilo suma memoria y el navegador cierra la página si se pasa
+  env.backends.onnx.wasm.numThreads = cfg.threads || (self.crossOriginIsolated ? Math.max(1, Math.min(4, hc - 1)) : 1);
 }
 
-const FILES = { whisper: ['Xenova/whisper-small', ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
+const WH = () => (cfg.wh === 'base' ? 'Xenova/whisper-base' : 'Xenova/whisper-small');
+const FILES = { whisper: [null, ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
 // ¿Ya está guardado en el equipo? Así nunca se muestra "descargando" cuando solo se está leyendo del disco.
 async function cached(kind) {
-  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [name, files] = FILES[kind]; for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`, { ignoreVary: true, ignoreSearch: true }))) return false; return true; } catch (e) { return false; }
+  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [n0, files] = FILES[kind]; const name = n0 || WH(); for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`, { ignoreVary: true, ignoreSearch: true }))) return false; return true; } catch (e) { return false; }
 }
 async function load(kind, id) {
   if (models[kind]) return models[kind];
@@ -29,23 +33,25 @@ async function load(kind, id) {
     const tot = Object.values(seen).reduce((a, x) => a + x[1], 0), got = Object.values(seen).reduce((a, x) => a + x[0], 0);
     if (tot > 5e6) postMessage({ id, type: 'download', kind, pct: Math.min(99, Math.round((got / tot) * 100)) });
   };
+  // poca memoria: sin la reserva grande de ONNX (arena) ni los planes de memoria por adelantado
+  const session_options = cfg.lowmem ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
   const opts = kind === 'whisper'
-    ? { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback }
-    : { dtype: 'q8', device: 'wasm', progress_callback };
-  const name = kind === 'whisper' ? 'Xenova/whisper-small' : 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
+    ? { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback, session_options }
+    : { dtype: 'q8', device: 'wasm', progress_callback, session_options };
+  const name = kind === 'whisper' ? WH() : 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
   const task = kind === 'whisper' ? 'automatic-speech-recognition' : 'feature-extraction';
   models[kind] = await pipeline(task, name, opts);
   return models[kind];
 }
 
 self.onmessage = async (ev) => {
-  const { id, cmd, base: b } = ev.data; setup(b);
+  const { id, cmd, base: b, cfg: c } = ev.data; setup(b, c);
   try {
     if (cmd === 'load') { await load(ev.data.kind, id); postMessage({ id, type: 'done', threads: env.backends.onnx.wasm.numThreads }); return; }
     if (cmd === 'asr') {
       const m = await load('whisper', id); const t0 = performance.now();
       const r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: 'word' });
-      postMessage({ id, type: 'done', chunks: r.chunks || [], ms: performance.now() - t0 });
+      tick(); postMessage({ id, type: 'done', chunks: r.chunks || [], ms: performance.now() - t0, peak });
       return;
     }
     if (cmd === 'embed') {

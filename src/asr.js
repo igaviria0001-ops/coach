@@ -5,7 +5,7 @@
 //  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación y con los "eh". Mejor en computador.
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
-import { preload, asrChunk, onDownload, workerOk, release } from './ml.js';
+import { preload, asrChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
@@ -14,7 +14,11 @@ export const ENGINES = {
   none: { name: 'Sin transcripción', detail: 'Solo ritmo, pausas, tono, volumen y "eh" por sonido', mb: 0, punct: false },
 };
 
-export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || localStorage.getItem('force-phone') === '1';
+// Tamaño del Whisper: small (Equilibrado) o base (Ligero, la mitad de memoria) en celulares que se quedaron sin memoria
+export const whSize = () => (localStorage.getItem('wh-size') === 'base' ? 'base' : 'small');
+export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize() });
+applyMlCfg();
 // Recomendado según el equipo: Equilibrado en el celular; en un computador con memoria de sobra, el Preciso.
 export function autoEngine() {
   const mem = navigator.deviceMemory || 4;
@@ -197,7 +201,7 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
 }
 
 export const parakeetCached = () => localStorage.getItem('pk-ok') === '1';
-export const whisperCached = () => localStorage.getItem('wh-ok') === '1';
+export const whisperCached = () => localStorage.getItem(whSize() === 'base' ? 'whb-ok' : 'wh-ok') === '1';
 // ¿El rápido entendió mal? Vosk da una confianza por palabra; si muchas salen bajas, conviene otro motor.
 export function voskDoubt(words) {
   const c = words.filter((w) => typeof w.conf === 'number'); if (c.length < 6) return false;
