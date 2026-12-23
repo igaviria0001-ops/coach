@@ -102,7 +102,7 @@ export function findFillers(words, { enabled = null, custom = [], punct = false 
 
 // Tu mismo texto sin muletillas, repeticiones ni "eh". No inventa nada: solo quita y arregla mayúsculas.
 export function cleanText(words, fillers, punct = true) {
-  if (!punct) words = words.map((x, i) => { const nx = words[i + 1]; const g = nx ? nx.start - x.end : 9; return { ...x, w: x.w + (g >= 0.6 ? '.' : g >= 0.3 ? ',' : '') }; });
+  if (!punct) words = words.map((x, i) => { const nx = words[i + 1]; const g = nx ? Math.max(nx.start - x.end, x.gap || 0) : 9; return { ...x, w: x.w + (FUNCTION_WORDS.has(norm(x.w)) && g < 1 ? '' : g >= 0.6 ? '.' : g >= 0.3 ? ',' : '') }; });
   const drop = new Set(); for (const f of fillers) for (let k = 0; k < f.n; k++) drop.add(f.i + k);
   const kept = []; let capNext = true;
   for (let i = 0; i < words.length; i++) {

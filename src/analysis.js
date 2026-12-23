@@ -82,6 +82,37 @@ export function analyze(pcm, words = null, opts = {}) {
       acoustic.push({ i: masked ? wi : -1, n: masked ? 1 : 0, id: 'eh', label: 'eh/mmm', kind: 'relleno', t: s.start, end: s.end, byEar: true });
     } else acoustic.push({ i: words.indexOf(w), n: 0, id: 'stretch', label: `estirada en "${w.w.replace(/[^\p{L}]/gu, '')}"`, kind: 'estirada', t: s.start, end: s.end });
   }
+  // Sin puntuación (Vosk), un "eh" o "mmm" sale escrito como "es", "el", "en"... sueltos entre silencios.
+  // Una palabra corta aislada que dura demasiado, o varias seguidas sin palabra de contenido, cuentan como relleno.
+  // silencio medido en el audio después de cada palabra (más fiable que los tiempos del reconocedor)
+  const gapAfter = new Float32Array(words.length);
+  for (let k = 1; k < segs.length; k++) {
+    const at = segs[k - 1].end, len = segs[k].start - at; if (len < 0.15) continue;
+    let idx = -1; for (let m = 0; m < words.length; m++) { if (words[m].start < at - 0.05) idx = m; else break; }
+    if (idx >= 0) gapAfter[idx] = Math.max(gapAfter[idx], len);
+  }
+  if (!punct && !(fillerConfig.enabled && fillerConfig.enabled.eh === false)) {
+    const SHORT = new Set(['e', 'es', 'el', 'en', 'a', 'ah', 'eh', 'em', 'y', 'un', 'mm']);
+    const used = new Set(); for (const f of fil) if (f.kind !== 'repeticion') for (let k = 0; k < f.n; k++) used.add(f.i + k);
+    for (let i = 0; i < words.length; i++) {
+      if (!SHORT.has(norm(words[i].w)) || used.has(i)) continue;
+      let maxJ = i; while (maxJ + 1 < words.length && SHORT.has(norm(words[maxJ + 1].w)) && !used.has(maxJ + 1) && words[maxJ + 1].start - words[maxJ].end < 0.25) maxJ++;
+      const before = i ? Math.max(words[i].start - words[i - 1].end, gapAfter[i - 1]) : 1;
+      let hit = -1;
+      if (before >= 0.15) for (let j = i; j <= maxJ && hit < 0; j++) {
+        const after = j + 1 < words.length ? Math.max(words[j + 1].start - words[j].end, gapAfter[j]) : 1;
+        const runDur = words[j].end - words[i].start, n = j - i + 1;
+        const overlap = sus.some((x) => x.start < words[j].end && x.end > words[i].start);
+        if (after >= 0.15 && ((n >= 2 && runDur >= 0.3) || runDur >= 0.28 || overlap)) hit = j;
+      }
+      if (hit < 0) { i = maxJ; continue; }
+      const t0 = words[i].start, t1 = words[hit].end;
+      for (let k = acoustic.length - 1; k >= 0; k--) if (acoustic[k].t < t1 && acoustic[k].end > t0) acoustic.splice(k, 1);
+      for (let k = fil.length - 1; k >= 0; k--) if (fil[k].kind === 'repeticion' && fil[k].i >= i && fil[k].i <= hit) fil.splice(k, 1);
+      acoustic.push({ i, n: hit - i + 1, id: 'eh', label: 'eh/mmm', kind: 'relleno', t: t0, end: t1, byEar: true });
+      i = hit;
+    }
+  }
   const allFillers = [...fil, ...acoustic].sort((a, b) => a.t - b.t);
   // pausas: silencios de 0,25 s o más entre tramos con voz
   const pauses = [];
@@ -145,7 +176,7 @@ export function analyze(pcm, words = null, opts = {}) {
     sentences: sentInfo.map((s) => ({ ...s, sdSt: +s.sdSt.toFixed(2), fin: s.fin == null ? null : +s.fin.toFixed(1), drop: s.drop == null ? null : +s.drop.toFixed(1) })),
     finals: { statements: statements.length, rising: statements.filter((s) => s.fin > 1.5).length, falling: statements.filter((s) => s.fin < -1).length },
     contour: F.filter((_, i) => i % 5 === 0).map((f) => [+(f.t).toFixed(2), f.hz ? +st(f.hz).toFixed(1) : null, +f.db.toFixed(0)]),
-    clean: words.length ? cleanText(words, [...fil, ...acoustic.filter((f) => f.n > 0)], punct) : '',
+    clean: words.length ? cleanText(punct ? words : words.map((x, k) => ({ ...x, gap: gapAfter[k] })), [...fil, ...acoustic.filter((f) => f.n > 0)], punct) : '',
   };
   return result;
 }
