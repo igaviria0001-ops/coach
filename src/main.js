@@ -2,12 +2,12 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup } from './asr.js';
+import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine } from './asr.js';
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { pick } from './content.js';
 import { freshTopic } from './topics.js';
-import { semAnalyze, semUnits, embed, semCached, semWarmup } from './sem.js';
+import { semAnalyze, semUnits, embed, semCached, semWarmup, prepareSem } from './sem.js';
 import { icon, orb, CAT_ICON } from './ui.js';
 import { MODES } from './lexicon.js';
 import { correctionPrompt, questionsPrompt, parseList, sendToClaude } from './claude.js';
@@ -55,7 +55,7 @@ const lastLibre = () => [...sessions].reverse().find((s) => s.analysis && s.anal
 const streak = () => { const days = new Set(sessions.map((s) => new Date(s.date).toDateString())); let n = 0; const d = new Date(); if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1); while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1); } return n; };
 
 // ---------- navegación ----------
-const ROUTES = { inicio: home, ejercicios: exercisesView, progreso: progressView, ajustes: settingsView, historial: historyView };
+const ROUTES = { inicio: home, ejercicios: exercisesView, progreso: progressView, ajustes: settingsView, historial: historyView, preparar: prepView };
 function nav(active) {
   return `<nav class="tabs">${[['inicio', 'Inicio', 'home'], ['ejercicios', 'Entrenar', 'train'], ['progreso', 'Progreso', 'chart'], ['ajustes', 'Ajustes', 'gear']].map(([k, l, ic]) => `<a href="#${k}" class="${active === k ? 'on' : ''}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>`;
 }
@@ -99,7 +99,8 @@ function home() {
     <div class="badges">${installBtn()}<span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
   ${last ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${avg.general >= 80 ? 'Vas muy bien' : avg.general >= 65 ? 'Vas mejorando' : 'Estás construyendo tu base'}</h2><p class="sub">Promedio de tus últimas ${Math.min(5, L.length)} tomas.</p><div class="minis">${minis}</div></div></section>`
     : `<section class="card"><h2>Tu entrenador de voz, en tu teléfono</h2><p class="sub">Grabas, la app escucha cómo hablas (muletillas, ritmo, tono, vocabulario, coherencia) y te dice qué mejorar con los momentos exactos para escucharlo. Todo queda en tu equipo.</p></section>`}
-  ${store.pendingMeta() ? `<section class="card warn"><h3>${icon('wave')} Tu última toma quedó guardada</h3><p class="hint">El análisis se interrumpió antes de terminar, pero tu grabación está a salvo.</p><div class="row2"><button class="btn primary" data-act="resume">Analizarla ahora</button><button class="btn ghost" data-act="dropPending">Descartarla</button></div></section>` : ''}
+  ${store.pendingMeta() ? `<section class="card warn"><h3>${icon('wave')} Tu última toma quedó guardada</h3><p class="hint">${(() => { const m = store.pendingMeta(); return m && m.built && m.n < m.built.takes.length ? 'Tu entrenamiento quedó a medias, pero lo que grabaste está a salvo. Sigue desde la toma que falta.' : 'El análisis no alcanzó a terminar, pero tu grabación está a salvo.'; })()}</p><div class="row2"><button class="btn primary" data-act="resume">Analizarla ahora</button><button class="btn ghost" data-act="dropPending">Descartarla</button></div></section>` : ''}
+  ${!appReady() && engineNow() !== 'none' && engineNow() !== 'vosk' ? `<a class="card today" href="#preparar" style="text-decoration:none"><span class="ic">${icon('upload')}</span><span><b>Prepara la app (recomendado)</b><span class="t">Descarga los modelos una vez, con wifi: análisis más rápidos y sin errores.</span></span></a>` : ''}
   <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span class="t">Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
   <section class="card"><p class="kicker">Entrenamiento de hoy</p><button class="today" data-go="ex:${plan.ex}" style="background:none;border:none;padding:0;color:inherit"><span class="ic">${icon(CAT_ICON[(CATEGORIES.find((c) => c.ids.includes(plan.ex)) || {}).id] || 'train')}</span><span><b>${esc(pe.name)}</b><span class="t">${esc(pe.trains)} · ${pe.min} min</span></span><p class="why">${esc(plan.why)}</p></button></section>
   <section class="quick"><button class="qa" data-act="surprise">${icon('shuffle')}<b>Sorpresa</b><span>Un entrenamiento al azar que no hayas hecho hace poco</span></button><button class="qa" data-act="file">${icon('upload')}<b>Analizar un audio</b><span>Un video o audio que ya grabaste</span></button></section>
@@ -206,6 +207,8 @@ async function stopTake() {
   if (current.wake) { current.wake.release().catch(() => {}); current.wake = null; }
   if (pcm.length / 16000 < (t.minSec || 1)) { toast('La toma quedó muy corta. Intenta otra vez.'); return takeView(); }
   current.results[current.i] = { pcm, take: t };
+  // se guarda apenas termina, por si el navegador se cierra después
+  try { await store.savePending({ id: current.id, opts: current.opts, built: current.built }, current.results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma', err); }
   current.i++;
   if (current.i < current.built.takes.length) return takeView();
   await processAll();
@@ -259,7 +262,6 @@ async function deepen(a, ctx) {
 }
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;
-  if (!current.resumed) { try { await store.savePending({ id, opts: current.opts, built }, results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma pendiente', err); } }
   for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take, null, results.length > 1 ? `Analizando la toma ${results.indexOf(r) + 1} de ${results.length}` : 'Analizando tu voz'));
   const seconds = results.reduce((x, r) => x + r.pcm.length / 16000, 0);
   const sid = uid();
@@ -350,6 +352,33 @@ function historyPattern(exclude) {
   const cnt = {}; for (const s of L) { const f = s.feedback; if (!f) continue; [f.worst, ...(f.others || [])].filter(Boolean).forEach((x) => { const k = (x.text || '').split('.')[0].replace(/\d+(,\d+)?/g, 'N').slice(0, 60); cnt[k] = (cnt[k] || 0) + 1; }); }
   return Object.entries(cnt).filter(([, n]) => n >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, n]) => `${k} (${n} de ${L.length})`);
 }
+// ---------- preparar la app: bajar los modelos antes de usarlos ----------
+const engCached = (e) => (e === 'whisper' ? whisperCached() : e === 'parakeet' ? parakeetCached() : true);
+const appReady = () => engCached(engineNow()) && semCached();
+let preparing = false;
+function prepView() {
+  const eng = engineNow(); const E = ENGINES[eng];
+  const items = [{ k: 'asr', name: `Reconocedor de voz: ${E.name}`, mb: E.mb, desc: eng === 'parakeet' ? 'Pasa tu voz a texto casi perfecto. Recomendado en computador.' : 'Pasa tu voz a texto muy bien y es liviano. Recomendado en celular.', ok: engCached(eng) || eng === 'vosk' || eng === 'none' },
+    { k: 'sem', name: 'Analizador de sentido', mb: 120, desc: 'Entiende si te mantienes en el tema y si tus ideas se relacionan.', ok: semCached() }];
+  const left = items.filter((x) => !x.ok).reduce((a, x) => a + x.mb, 0);
+  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">${icon('back')} Inicio</a><p class="kicker">Preparar la app</p><h1>Descarga los modelos una sola vez</h1><p class="sub">Lo ideal es hacerlo ahora, con wifi: así cada análisis empieza de una, funciona sin internet y el celular no tiene que descargar y analizar al mismo tiempo.</p></header>
+  ${items.map((x) => `<section class="card"><h3>${x.ok ? icon('check') : icon('upload')} ${esc(x.name)}</h3><p class="hint">${esc(x.desc)} Unos ${x.mb} MB.</p><div class="bar-p" style="margin:10px 0 0;width:100%"><i id="pb-${x.k}" style="width:${x.ok ? 100 : 0}%"></i></div><p class="hint" id="pt-${x.k}">${x.ok ? 'Listo en tu equipo.' : 'Falta descargarlo.'}</p></section>`).join('')}
+  ${left ? `<button class="btn primary wide" data-act="prepgo" ${preparing ? 'disabled' : ''}>${icon('upload')} Descargar ahora (unos ${left} MB)</button><p class="hint center">Si no los bajas ahora, se descargan solos la primera vez que analices.</p>` : `<section class="card"><h3>${icon('check')} Todo listo</h3><p class="hint">Los modelos están guardados en tu equipo. Tus análisis empiezan de una.</p></section><a class="btn primary wide" href="#inicio">Volver al inicio</a>`}
+  <p class="hint center">El reconocedor recomendado depende del equipo; puedes cambiarlo en Ajustes.</p>`;
+}
+async function runPrepare() {
+  if (preparing) return; preparing = true; const btn = $('[data-act="prepgo"]'); if (btn) btn.disabled = true;
+  try { await navigator.storage.persist(); } catch (e) { void e; }
+  const set = (k, pct, txt) => { const b = $('#pb-' + k); if (b) b.style.width = pct + '%'; const t = $('#pt-' + k); if (t && txt) t.textContent = txt; };
+  const eng = engineNow();
+  try {
+    if (!engCached(eng)) { set('asr', 2, 'Descargando…'); await prepareEngine(eng, (p) => set('asr', p, `Descargando: ${p} %`)); set('asr', 100, 'Listo en tu equipo.'); }
+    if (!semCached()) { set('sem', 2, 'Descargando…'); await prepareSem((p) => set('sem', p, `Descargando: ${p} %`)); set('sem', 100, 'Listo en tu equipo.'); }
+    toast('Listo: los modelos quedaron guardados.');
+  } catch (err) { console.error(err); toast(errText(err), 5000); }
+  finally { preparing = false; if ((location.hash || '').startsWith('#preparar')) prepView(); }
+}
+
 // Retomar una toma que quedó guardada sin analizar (por ejemplo, si el navegador se cerró)
 async function resumePending() {
   const m = store.pendingMeta(); if (!m) return;
@@ -358,6 +387,7 @@ async function resumePending() {
   if (m.id === 'archivo' || !e) { current = { busy: true }; const pcm = await decodeFile(new File([blobs[0]], 'toma.wav')); try { const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx); await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: m.name || 'Audio', ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 }); await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); } return; }
   const results = []; for (let i = 0; i < blobs.length; i++) results.push({ pcm: await decodeFile(new File([blobs[i]], 'toma.wav')), take: m.built.takes[i] });
   current = { id: m.id, e, built: m.built, i: results.length, results, opts: m.opts || {}, resumed: true };
+  if (results.length < m.built.takes.length) { takeView(); return; } // entrenamiento a medias: sigue en la toma que falta
   try { await processAll(); } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); }
 }
 
@@ -400,7 +430,7 @@ function settingsView() {
   <section class="card"><h3>Pasar la voz a texto</h3>
     ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
     <p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
-    <button class="btn" data-act="lab">Probar los motores con mi voz</button></section>
+    <div class="row2"><a class="btn primary" href="#preparar">${icon('upload')} Descargar modelos</a><button class="btn" data-act="lab">Probar con mi voz</button></div></section>
   <section class="card"><h3>Aviso de "eh" mientras hablas</h3>
     ${[['off', 'Apagado (recomendado al empezar)'], ['vibrate', 'Vibración suave'], ['sound', 'Sonido corto']].map(([k, n]) => `<label class="radio"><input type="radio" name="live" value="${k}" ${S.liveFiller === k ? 'checked' : ''}><span><b>${n}</b></span></label>`).join('')}
     <p class="hint">El informe al terminar siempre te muestra todo. El aviso en vivo ayuda a algunos y distrae a otros.</p></section>
@@ -447,7 +477,7 @@ async function freeModels() {
   try { for (const k of await caches.keys()) if (!k.startsWith('shell-')) await caches.delete(k); } catch (e) { void e; }
   try { const root = await navigator.storage.getDirectory(); for await (const name of root.keys()) await root.removeEntry(name, { recursive: true }); } catch (e) { void e; }
   await new Promise((res) => { const r = indexedDB.deleteDatabase('parakeet-cache-db'); r.onsuccess = r.onerror = r.onblocked = () => res(); });
-  localStorage.removeItem('pk-ok');
+  localStorage.removeItem('pk-ok'); localStorage.removeItem('wh-ok'); localStorage.removeItem('sem-ok');
 }
 async function showStorage() {
   const el = $('#stg'); if (!el || !navigator.storage || !navigator.storage.estimate) return;
@@ -492,10 +522,11 @@ document.addEventListener('click', async (ev) => {
   if (a === 'dice') { const b = act; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); const kind = { debate: 'opinion', exposicion: 'explicar', historia: 'historia', venta: 'venta', entrevista: 'pregunta' }[current.opts.type] || 'libre'; current.opts.topic = freshTopic(kind); $('#topic').value = current.opts.topic; return; }
   if (a === 'install') { doInstall(); return; }
   if (a === 'resume') { resumePending(); return; }
+  if (a === 'prepgo') { runPrepare(); return; }
   if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
-  if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; return; }
+  if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; store.clearPending(); return; }
   if (a === 'file') { $('#file').click(); return; }
   if (a === 'say' && current && current.s) { const u = new SpeechSynthesisUtterance(current.s.analysis.clean); u.lang = 'es'; const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v; speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
   if (a === 'copyclean' && current && current.s) { try { await navigator.clipboard.writeText(current.s.analysis.clean); toast('Copiado'); } catch { toast('No pude copiar'); } return; }

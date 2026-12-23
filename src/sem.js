@@ -37,3 +37,9 @@ export async function semAnalyze(a, topic, onStatus) {
   units.forEach((u, k) => { u.v = V[k]; });
   return { model: SEM_MODEL, units, allV: V[units.length], topic: topic || '', topicV: topic ? V[units.length + 1] : null };
 }
+
+// Bajar el analizador de sentido por adelantado
+export async function prepareSem(onPct) {
+  onDownload((pct) => onPct && onPct(pct));
+  try { await preload('sem'); } finally { onDownload(null); if (phone()) release(); }
+}

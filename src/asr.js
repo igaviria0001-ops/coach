@@ -15,9 +15,10 @@ export const ENGINES = {
 };
 
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-// El Equilibrado para todo: entiende muy bien en celular y en computador. Solo equipos con muy poca memoria usan el rápido.
+// Recomendado según el equipo: Equilibrado en el celular; en un computador con memoria de sobra, el Preciso.
 export function autoEngine() {
   const mem = navigator.deviceMemory || 4;
+  if (!isPhone() && mem >= 8) return 'parakeet';
   return mem >= 2 ? 'whisper' : 'vosk';
 }
 
@@ -206,3 +207,13 @@ export function voskDoubt(words) {
 
 // Mientras la persona graba, el motor ya se va cargando: al terminar, el análisis arranca de una.
 export function warmup(engine) { if (engine === 'whisper' && whisperCached() && workerOk()) preload('whisper').catch(() => {}); }
+
+// Bajar un motor por adelantado (desde "Preparar la app"). En el celular se libera la memoria al terminar.
+export async function prepareEngine(engine, onStatus) {
+  if (engine === 'whisper') {
+    if (workerOk()) { onDownload((pct) => onStatus && onStatus(pct)); try { await preload('whisper'); } finally { onDownload(null); if (isPhone()) release(); } return; }
+    await loadWhisper(() => {}); return;
+  }
+  if (engine === 'parakeet') { await loadParakeet((m) => { const x = /(\d+) %/.exec(m); if (x && onStatus) onStatus(+x[1]); }); return; }
+  if (engine === 'vosk') await loadVosk(() => {});
+}
