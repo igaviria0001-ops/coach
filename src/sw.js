@@ -1,7 +1,7 @@
 // Funciona sin internet: guarda la app y, la primera vez que se usan, los modelos.
 // Además activa el aislamiento entre orígenes para que el reconocedor use varios núcleos.
 const VERSION = '__VERSION__';
-const SHELL = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/fraunces-latin-wght-normal.woff2', 'fonts/manrope-latin-wght-normal.woff2'];
+const SHELL = ['./', 'index.html', 'app.js', 'app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/space-grotesk-latin-wght-normal.woff2', 'mlworker.js', 'fonts/manrope-latin-wght-normal.woff2'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open('shell-' + VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('shell-') && k !== 'shell-' + VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 const isolate = (r) => {

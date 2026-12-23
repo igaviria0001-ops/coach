@@ -2,20 +2,26 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone } from './asr.js';
+import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup } from './asr.js';
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
-import { TEMAS, pick } from './content.js';
+import { pick } from './content.js';
+import { freshTopic } from './topics.js';
+import { semAnalyze, semUnits, embed, semCached, semWarmup } from './sem.js';
+import { icon, orb, CAT_ICON } from './ui.js';
+import { MODES } from './lexicon.js';
 import { correctionPrompt, questionsPrompt, parseList, sendToClaude } from './claude.js';
 import * as store from './store.js';
 import { reportHTML, bindReport } from './report.js';
-import { fullReport, storedScores, legacyFeedback } from './insights.js';
+import { fullReport, storedScores, legacyFeedback, DIMS, CATS } from './insights.js';
 import { loadFreq, TYPES } from './lexicon.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let S = store.settings();
+// Desde esta versión el Equilibrado es el motor para todo (celular y computador)
+if (!S.v2) { S.engine = 'auto'; S.askedWh = false; S.v2 = true; store.saveSettings(S); }
 let sessions = [];
 let current = null; // flujo de ejercicio en curso
 const toast = (m, ms = 2600) => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), ms); };
@@ -26,17 +32,24 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 async function refresh() { sessions = await store.listSessions(); }
 const freqReady = loadFreq();
 // Puntajes y resumen completos (voz + lenguaje) para guardar con la toma
-async function finalize(a, ctx) { await freqReady; const R = fullReport(a, ctx); return { scores: storedScores(R.D), feedback: legacyFeedback(R.S) }; }
+async function finalize(a, ctx, sem = null) { await freqReady; const R = fullReport(a, { ...ctx, sem }); return { scores: storedScores(R.D), feedback: legacyFeedback(R.S) }; }
+// Analizador de sentido: vectores de cada idea y del tema (se guardan con la toma). Si falla o no hay red, sigue sin él.
+async function semFor(a, ctx, onStatus) {
+  if (!a.hasWords || ctx.mode === 'leido' || semUnits(a).length < 1) return null;
+  try { return await semAnalyze(a, ctx.topic || '', onStatus); } catch (e) { console.warn('Analizador de sentido no disponible', e); return null; }
+}
+const DONE_KEY = (s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo' || s.ex);
 const lastLibre = () => [...sessions].reverse().find((s) => s.analysis && s.analysis.hasWords && (s.kind === 'libre' || s.kind === 'archivo'));
 const streak = () => { const days = new Set(sessions.map((s) => new Date(s.date).toDateString())); let n = 0; const d = new Date(); if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1); while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1); } return n; };
 
 // ---------- navegación ----------
 const ROUTES = { inicio: home, ejercicios: exercisesView, progreso: progressView, ajustes: settingsView, historial: historyView };
 function nav(active) {
-  return `<nav class="tabs">${[['inicio', 'Inicio'], ['ejercicios', 'Ejercicios'], ['progreso', 'Progreso'], ['ajustes', 'Ajustes']].map(([k, l]) => `<a href="#${k}" class="${active === k ? 'on' : ''}">${l}</a>`).join('')}</nav>`;
+  return `<nav class="tabs">${[['inicio', 'Inicio', 'home'], ['ejercicios', 'Entrenar', 'train'], ['progreso', 'Progreso', 'chart'], ['ajustes', 'Ajustes', 'gear']].map(([k, l, ic]) => `<a href="#${k}" class="${active === k ? 'on' : ''}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>`;
 }
 function route() {
   if (current && current.busy) return;
+  if (current && current.rep) { current.rep.stop(); current = null; }
   const h = (location.hash || '#inicio').slice(1); const [r, arg] = h.split('/');
   if (r === 'sesion' && arg) return sessionView(arg);
   (ROUTES[r] || home)();
@@ -46,40 +59,49 @@ function route() {
 addEventListener('hashchange', route);
 
 // ---------- inicio ----------
-function scoreRing(v, size = 120, label = '') {
-  const r = size / 2 - 8, c = 2 * Math.PI * r, off = c * (1 - v / 100);
-  return `<svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="${label} ${v} de 100"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-bg"/><circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-fg" stroke-dasharray="${c}" stroke-dashoffset="${off}" transform="rotate(-90 ${size / 2} ${size / 2})"/><text x="50%" y="52%" text-anchor="middle" dominant-baseline="middle" class="ring-num">${v}</text></svg>`;
+const libres = () => sessions.filter((s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo'));
+// Promedio de las áreas en las últimas tomas (para comparar y elegir el entrenamiento del día)
+function recentAvg(n = 5, exclude = null) {
+  const L = libres().filter((s) => s.id !== exclude).slice(-n); if (!L.length) return null;
+  const out = {}; for (const k of ['general', ...DIMS.map((d) => d.id)]) { const v = L.map((s) => s.scores[k]).filter((x) => x != null); if (v.length) out[k] = Math.round(v.reduce((x, y) => x + y, 0) / v.length); }
+  return out;
+}
+// Qué área entrenar hoy: la más floja de tus últimas tomas, con un entrenamiento distinto al de ayer
+const DIM_EX = { fluidez: ['minuto', 'cambia', 'sinconector'], ritmo: ['ritmo', 'pausas', 'trabalenguas'], voz: ['intenciones', 'clave', 'proyeccion'], claridad: ['precision', 'nino', 'concision'], vocabulario: ['sinonimos', 'precision', 'nino'], estructura: ['apertura', 'cierre', 'prep', 'ascensor'], coherencia: ['conectores', 'coherencia', 'contrario'], registro: ['registro', 'experto'], seguridad: ['experto', 'seguridad', 'rapidas'], publico: ['publico', 'vende'] };
+function todayPlan() {
+  const avg = recentAvg(4); const recent = sessions.slice(-6).map((s) => s.kind);
+  if (!avg) return { ex: 'libre', dim: null, why: 'Haz tu primera toma libre: con ella la app conoce tu forma de hablar y arma tu plan.' };
+  const dims = DIMS.map((d) => d.id).filter((k) => avg[k] != null).sort((x, y) => avg[x] - avg[y]);
+  const dim = dims[0]; const opts = (DIM_EX[dim] || ['minuto']).filter((x) => EXERCISES[x]);
+  const ex = opts.find((x) => !recent.includes(x)) || opts[Math.floor(Math.random() * opts.length)];
+  return { ex, dim, why: `${DIMS.find((d) => d.id === dim).name} es tu área más baja en las últimas tomas (${avg[dim]}).` };
 }
 function home() {
-  const libres = sessions.filter((s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo'));
-  const last = libres[libres.length - 1];
-  const fb = last && last.feedback;
+  const L = libres(); const last = L[L.length - 1]; const avg = recentAvg(5);
   const today = sessions.filter((s) => new Date(s.date).toDateString() === new Date().toDateString()).reduce((a, s) => a + (s.seconds || 0), 0) / 60;
-  const exId = fb && fb.exercise ? (EXERCISES[fb.exercise] ? fb.exercise : { improvisa: 'prep' }[fb.exercise]) : null;
-  const sugId = exId && EXERCISES[exId] && exId !== 'libre' ? exId : 'minuto';
+  const plan = todayPlan(); const pe = EXERCISES[plan.ex];
+  const minis = avg ? DIMS.filter((d) => avg[d.id] != null).slice(0, 10).map((d) => `<div class="mini"><i><b style="width:${avg[d.id]}%"></b></i>${esc(d.name)}</div>`).join('') : '';
   app.innerHTML = `
-  <header class="hero">
-    <div class="hero-txt"><p class="kicker">Coach de oratoria</p><h1>${last ? 'Sigue entrenando tu voz' : 'Habla mejor, un poco cada día'}</h1>
-    <p class="sub">${last ? `Última toma: ${last.scores.general}/100. Hoy llevas ${today.toFixed(0)} de ${S.minutesGoal} minutos.` : 'Graba, mira dónde dudas y practica con ejercicios que miden si mejoras. Todo queda en tu equipo.'}</p></div>
-    ${last ? scoreRing(last.scores.general, 112, 'Puntaje de tu última toma') : '<div class="wave" aria-hidden="true">' + Array.from({ length: 28 }, (_, i) => `<i style="--h:${20 + Math.round(60 * Math.abs(Math.sin(i * 0.7)))}%"></i>`).join('') + '</div>'}
-  </header>
-  <section class="main-actions">
-    <button class="big primary" data-go="ex:libre">Hablar libre<span>Un tema al azar o el tuyo. Recibes tu informe completo.</span></button>
-    <div class="row2">
-      <button class="big" data-go="ex:${sugId}">${last ? 'Ejercicio para ti' : 'Empieza por aquí'}<span>${esc(EXERCISES[sugId].name)}</span></button>
-      <button class="big" data-act="file">Analizar un audio<span>Un video o audio que ya grabaste</span></button>
-    </div>
-    <input type="file" id="file" accept="audio/*,video/*" hidden>
-  </section>
-  ${fb ? `<section class="card"><h2>Lo que más te frena ahora</h2><p>${esc(fb.worst ? fb.worst.text : fb.best.text)}</p></section>` : `<section class="card"><h2>Cómo empezar</h2><ol class="steps"><li>Haz 3 tomas de "Hablar libre": con eso saco tu punto de partida.</li><li>Practica el ejercicio que te sugiere el informe.</li><li>Vuelve a hablar libre y compara.</li></ol></section>`}
+  <header class="top"><div><p class="kicker">Coach de oratoria</p><h1>${last ? 'Hola de nuevo' : 'Habla mejor'}</h1></div>
+    <div class="badges"><span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
+  ${last ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${avg.general >= 80 ? 'Vas muy bien' : avg.general >= 65 ? 'Vas mejorando' : 'Estás construyendo tu base'}</h2><p class="sub">Promedio de tus últimas ${Math.min(5, L.length)} tomas.</p><div class="minis">${minis}</div></div></section>`
+    : `<section class="card"><h2>Tu entrenador de voz, en tu teléfono</h2><p class="sub">Grabas, la app escucha cómo hablas (muletillas, ritmo, tono, vocabulario, coherencia) y te dice qué mejorar con los momentos exactos para escucharlo. Todo queda en tu equipo.</p></section>`}
+  <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span>Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
+  <section class="card"><p class="kicker">Entrenamiento de hoy</p><button class="today" data-go="ex:${plan.ex}" style="background:none;border:none;padding:0;color:inherit"><span class="ic">${icon(CAT_ICON[(CATEGORIES.find((c) => c.ids.includes(plan.ex)) || {}).id] || 'train')}</span><span><b>${esc(pe.name)}</b><span>${esc(pe.trains)} · ${pe.min} min</span></span><p class="why">${esc(plan.why)}</p></button></section>
+  <section class="quick"><button class="qa" data-act="surprise">${icon('shuffle')}<b>Sorpresa</b><span>Un entrenamiento al azar que no hayas hecho hace poco</span></button><button class="qa" data-act="file">${icon('upload')}<b>Analizar un audio</b><span>Un video o audio que ya grabaste</span></button></section>
+  <input type="file" id="file" accept="audio/*,video/*" hidden>
+  ${last && last.feedback && last.feedback.worst ? `<section class="card"><p class="kicker">Lo que más te frena</p><p>${esc(last.feedback.worst.text)}</p><a class="btn small" href="#sesion/${last.id}">Ver mi último informe</a></section>` : ''}
   <section class="stats3"><div><b>${streak()}</b><span>días seguidos</span></div><div><b>${sessions.length}</b><span>tomas</span></div><div><b>${Math.round(sessions.reduce((a, s) => a + (s.seconds || 0), 0) / 60)}</b><span>minutos</span></div></section>
   ${nav('inicio')}`;
 }
 
 // ---------- ejercicios ----------
-function exercisesView() {
-  app.innerHTML = `<header class="bar"><h1>Ejercicios</h1><p class="sub">Cada uno mide algo concreto, así sabes si mejoraste.</p></header>
-  ${CATEGORIES.map((c) => `<section class="cat"><h2>${c.name}</h2>${c.ids.map((id) => { const e = EXERCISES[id]; const best = sessions.filter((s) => s.kind === id && s.ex).map((s) => s.ex.score); return `<button class="ex" data-go="ex:${id}"><b>${esc(e.name)}</b><span>${esc(e.trains)} · ${e.min} min${best.length ? ` · mejor ${Math.max(...best)}` : ''}</span></button>`; }).join('')}</section>`).join('')}
+const NEW_EX = new Set(['contrario', 'nino', 'experto', 'historia3', 'vende', 'rapidas', 'ascensor', 'sinconector']);
+function exercisesView(filter = S.exCat || 'all') {
+  const cats = CATEGORIES.filter((c) => filter === 'all' || c.id === filter);
+  app.innerHTML = `<header class="bar"><p class="kicker">Entrenar</p><h1>Elige qué practicar</h1><p class="sub">${Object.keys(EXERCISES).length} entrenamientos y miles de temas que no se repiten. Cada uno mide si mejoraste.</p></header>
+  <div class="chipbar"><button class="chip ${filter === 'all' ? 'on' : ''}" data-cat="all">Todos</button>${CATEGORIES.map((c) => `<button class="chip ${filter === c.id ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</button>`).join('')}</div>
+  ${cats.map((c) => `<p class="catt">${icon(CAT_ICON[c.id] || 'train')} ${esc(c.name)}</p><div class="tiles">${c.ids.map((id) => { const e = EXERCISES[id]; const best = sessions.filter((s) => s.kind === id && s.ex).map((s) => s.ex.score); return `<button class="tile ${!best.length && NEW_EX.has(id) ? 'new' : ''}" data-go="ex:${id}"><span class="ic">${icon(CAT_ICON[c.id] || 'train')}</span><b>${esc(e.name)}</b><span>${esc(e.trains)} · ${e.min} min</span>${best.length ? `<span class="best">${Math.max(...best)}</span>` : ''}</button>`; }).join('')}</div>`).join('')}
   ${nav('ejercicios')}`;
 }
 
@@ -88,25 +110,39 @@ async function startExercise(id, opts = {}) {
   const e = EXERCISES[id];
   if (e.options && opts.option == null) return optionsView(id);
   const built = e.build({ last: lastLibre(), topic: opts.topic, option: opts.option, ownQuestions: S.questions || [] });
-  if (built.error) { app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">‹ Ejercicios</a><h1>${esc(e.name)}</h1></header><section class="card"><p>${esc(built.error)}</p><button class="btn primary" data-go="ex:libre">Hablar libre</button></section>`; return; }
+  if (built.error) { app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><h1>${esc(e.name)}</h1></header><section class="card"><p>${esc(built.error)}</p><button class="btn primary" data-go="ex:libre">Hablar libre</button></section>`; return; }
   current = { id, e, built, i: 0, results: [], opts };
   introView();
 }
 function optionsView(id) {
   const e = EXERCISES[id];
-  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">‹ Ejercicios</a><h1>${esc(e.name)}</h1><p class="sub">${esc(e.desc)}</p></header>
+  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><h1>${esc(e.name)}</h1><p class="sub">${esc(e.desc)}</p></header>
   <section class="opts">${e.options.map((o) => `<button class="big" data-opt="${id}|${o.id}">${esc(o.label)}${o.id === 'propias' ? `<span>${(S.questions || []).length} guardadas en Ajustes</span>` : ''}</button>`).join('')}</section>`;
 }
+// Modalidad de cada entrenamiento (el informe juzga distinto lo leído, lo preparado y lo improvisado)
+const exMode = (id) => EXERCISES[id].mode || (['ritmo', 'pausas', 'trabalenguas', 'guion', 'clave', 'intenciones', 'escucha', 'vocal', 'proyeccion', 'cambia', 'repite'].includes(id) ? 'leido' : 'improvisado');
 function introView() {
   const { e, id } = current;
-  const topicPick = id === 'libre';
-  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back" data-act="cancel">‹ Salir</a><h1>${esc(e.name)}</h1><p class="sub">${esc(e.desc)}</p></header>
-  ${topicPick ? `<section class="card"><label class="lbl" for="ctype">Tipo de discurso</label><select id="ctype" class="inp">${Object.entries(TYPES).map(([k, t]) => `<option value="${k}" ${k === (S.lastType || 'general') ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select><p class="hint">El informe juzga distinto una entrevista, una exposición o una conversación.</p></section><section class="card"><label class="lbl" for="topic">Tema (opcional)</label><input id="topic" class="inp" placeholder="Déjalo vacío para uno al azar" maxlength="140"><p class="hint">O di lo que tengas que presentar: una exposición, una entrevista, un discurso.</p></section>` : ''}
-  <section class="card meta"><p>${current.built.takes.length > 1 ? `${current.built.takes.length} tomas cortas` : 'Una toma'} · motor: ${esc(ENGINES[engineNow()].name)}${(EXERCISES[id].needsWords && engineNow() === 'none') ? ' · <b>este ejercicio necesita transcripción</b>' : ''}</p></section>
-  <button class="btn primary wide" data-act="begin">Empezar</button>`;
+  const warn = (EXERCISES[id].needsWords && engineNow() === 'none') ? `<p class="hint">${icon('shield')} Este entrenamiento necesita pasar tu voz a texto: actívalo en Ajustes.</p>` : '';
+  if (id === 'libre') {
+    const mode = current.opts.mode || S.lastMode || 'improvisado'; current.opts.mode = mode;
+    const type = current.opts.type || S.lastType || 'general'; current.opts.type = type;
+    if (!current.opts.topic) current.opts.topic = (S.topics || []).length && Math.random() < 0.3 ? pick(S.topics) : freshTopic();
+    app.innerHTML = `<header class="bar"><a href="#inicio" class="back" data-act="cancel">${icon('back')} Salir</a><p class="kicker">Hablar libre</p><h1>Prepara tu toma</h1></header>
+    <section class="card"><label class="lbl">Cómo lo vas a hacer</label><div class="seg" id="imode">${['improvisado', 'preparado'].map((k) => `<button data-v="${k}" class="${k === mode ? 'on' : ''}">${MODES[k].name}</button>`).join('')}</div><p class="seg-d" id="imoded">${esc(MODES[mode].desc)} ${mode === 'improvisado' ? 'La app es más paciente con las pausas y te pide una idea clara con razón y ejemplo.' : 'La app espera un buen inicio, un cierre claro y menos dudas.'}</p></section>
+    <section class="card"><label class="lbl" for="topic">Tema</label><div class="topicbox"><input id="topic" class="inp" value="${esc(current.opts.topic)}" maxlength="160"><button class="dice" data-act="dice" aria-label="Otro tema">${icon('dice')}</button></div><p class="hint">Toca el dado para otro tema, o escribe el tuyo: la app mide si te mantienes en él.</p></section>
+    <section class="card"><label class="lbl">Tipo de discurso</label><div class="typegrid" id="itype">${Object.entries(TYPES).map(([k, t]) => `<button data-v="${k}" class="${k === type ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div></section>
+    ${warn}<button class="btn primary wide" data-act="begin">${icon('mic')} Empezar</button>`;
+    return;
+  }
+  const n = current.built.takes.length;
+  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back" data-act="cancel">${icon('back')} Salir</a><p class="kicker">${esc(e.trains)}</p><h1>${esc(e.name)}</h1></header>
+  <section class="card"><p>${esc(e.desc)}</p><div class="chips" style="margin-top:10px"><span class="chip">${n > 1 ? `${n} tomas cortas` : 'Una toma'}</span><span class="chip">${e.min} min</span><span class="chip">${esc((MODES[exMode(id)] || MODES.improvisado).name)}</span></div></section>
+  ${warn}<button class="btn primary wide" data-act="begin">${icon('mic')} Empezar</button>`;
 }
 function takeView() {
   const { built, i } = current; const t = built.takes[i];
+  warmup(engineNow()); semWarmup();
   app.innerHTML = `<header class="bar slim"><span class="step">${esc(t.title)}</span><span class="count">${i + 1}/${built.takes.length}</span></header>
   <section class="stage">${t.karaoke ? `<p class="read karaoke">${t.karaoke.map((k, j) => `<span data-k="${j}">${esc(k.w)}</span>`).join(' ')}</p>` : t.html || ''}</section>
   <section class="meters" id="meters" hidden>
@@ -160,50 +196,76 @@ async function stopTake() {
   if (current.i < current.built.takes.length) return takeView();
   await processAll();
 }
-function busyView(title, msg) { app.innerHTML = `<section class="busy"><div class="spin" aria-hidden="true"></div><h2>${esc(title)}</h2><p id="busymsg">${esc(msg || '')}</p><div class="bar-p"><i id="busyp"></i></div></section>`; }
-async function analyzeTake(pcm, take, force) {
+// Pantalla de análisis: etapas reales y una barra que avanza con lo que de verdad se está haciendo.
+const STAGES = [['asr', 'Escuchando lo que dijiste'], ['voz', 'Midiendo ritmo, pausas y tono'], ['sem', 'Entendiendo el sentido y la coherencia'], ['rep', 'Armando tu informe']];
+const W8 = { asr: [0, 78], voz: [78, 84], sem: [84, 97], rep: [97, 100] };
+function busyView(title, msg, skip = []) {
+  app.innerHTML = `<section class="busy"><div class="scan"><i></i><i></i><i></i><b id="busypct">0%</b></div><h2>${esc(title)}</h2><p id="busymsg">${esc(msg || '')}</p><div class="bar-p"><i id="busyp"></i></div>
+  <ul class="stages">${STAGES.map(([k, l]) => `<li data-st="${k}" class="${skip.includes(k) ? 'skip' : ''}">${l}</li>`).join('')}</ul></section>`;
+}
+function busyStage(k, frac = 0, msg) {
+  const order = STAGES.map((x) => x[0]); const i = order.indexOf(k);
+  document.querySelectorAll('.stages li').forEach((li) => { const j = order.indexOf(li.dataset.st); li.classList.toggle('ok', j < i); li.classList.toggle('on', j === i); });
+  const [p0, p1] = W8[k]; const pct = Math.round(p0 + (p1 - p0) * Math.max(0, Math.min(1, frac)));
+  const b = $('#busyp'); if (b) b.style.width = pct + '%'; const t = $('#busypct'); if (t) t.textContent = pct + '%';
+  if (msg != null) { const m = $('#busymsg'); if (m) m.textContent = msg; }
+}
+async function analyzeTake(pcm, take, force, title = 'Analizando tu voz') {
   let eng = force || (take && take.noAsr ? 'none' : engineNow());
   if (eng === 'parakeet' && !parakeetCached() && !S.askedPk) {
-    const ok = await confirmView('¿Bajo el reconocedor preciso?', `Pesa unos 700 MB y se baja una sola vez. Conviene con wifi. Si prefieres, uso el rápido (39 MB).`, 'Bajarlo', 'Usar el rápido');
-    S.askedPk = true; if (!ok) { if (force) return null; S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
+    const ok = await confirmView('¿Bajo el reconocedor preciso?', `Pesa unos 700 MB y se baja una sola vez. Conviene con wifi. Si prefieres, uso el equilibrado.`, 'Bajarlo', 'Usar el equilibrado');
+    S.askedPk = true; if (!ok) { if (force) return null; S.engine = 'whisper'; eng = 'whisper'; } store.saveSettings(S);
   }
   if (eng === 'whisper' && !whisperCached() && !S.askedWh) {
-    const ok = await confirmView('¿Bajo el reconocedor equilibrado?', 'Pesa unos 240 MB y se baja una sola vez. Te entiende mucho mejor que el rápido. Conviene con wifi. Si prefieres, uso el rápido (39 MB).', 'Bajarlo', 'Usar el rápido');
+    const ok = await confirmView('¿Bajo el reconocedor equilibrado?', 'Pesa unos 240 MB y se baja una sola vez; después funciona sin internet. Te entiende muy bien, también en el celular. Conviene con wifi.', 'Bajarlo', 'Usar el rápido');
     S.askedWh = true; if (!ok) { if (force) return null; S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
   }
   let tr = { words: [], punct: false, engine: eng };
+  busyView(title, 'Preparando…', eng === 'none' ? ['asr', 'sem'] : []);
   if (eng !== 'none') {
-    busyView('Analizando tu voz', 'Preparando…');
-    try { tr = await transcribe(eng, pcm, { onStatus: (m) => { const b = $('#busymsg'); if (b) b.textContent = m; }, onProgress: (p) => { const b = $('#busyp'); if (b) b.style.width = Math.round(p * 100) + '%'; } }); }
+    busyStage('asr', 0);
+    try { tr = await transcribe(eng, pcm, { onStatus: (m) => busyStage('asr', 0, m), onProgress: (p) => busyStage('asr', p) }); }
     catch (err) { console.error(err); toast('No pude pasar la voz a texto; analizo solo el sonido.', 4000); tr = { words: [], punct: false, engine: 'none' }; }
-  } else busyView('Analizando tu voz', 'Midiendo ritmo, pausas y tono…');
+  }
+  busyStage('voz', 0.2, 'Midiendo ritmo, pausas y tono…');
   await new Promise((r) => setTimeout(r, 30));
   const a = analyze(pcm, tr.words, { punct: tr.punct, fillerConfig: { enabled: S.fillers, custom: S.custom } });
   a.engine = tr.engine; a.asrDoubt = tr.engine === 'vosk' && voskDoubt(tr.words);
+  busyStage('voz', 1);
   return { a, sc: scores(a) };
+}
+// Después de la transcripción: el sentido (coherencia) y los puntajes completos
+async function deepen(a, ctx) {
+  let sem = null;
+  if (a.hasWords && ctx.mode !== 'leido') { busyStage('sem', 0.1, semCached() ? 'Entendiendo el sentido de lo que dijiste…' : 'Preparando el analizador de sentido…'); sem = await semFor(a, ctx, (m) => busyStage('sem', 0.3, m)); }
+  busyStage('rep', 0.5, 'Armando tu informe…');
+  const fin = await finalize(a, ctx, sem); busyStage('rep', 1);
+  return { sem, fin };
 }
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;
-  for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take));
+  for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take, null, results.length > 1 ? `Analizando la toma ${results.indexOf(r) + 1} de ${results.length}` : 'Analizando tu voz'));
   const seconds = results.reduce((x, r) => x + r.pcm.length / 16000, 0);
   const sid = uid();
   if (id === 'libre') {
-    const r = results[0]; const ctx = { type: current.opts.type || S.lastType || 'general', topic: current.opts.topic || '' }; const fin = await finalize(r.a, ctx);
-    const s = { id: sid, date: Date.now(), kind: 'libre', topic: current.opts.topic || '', ctx, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
+    const r = results[0]; const ctx = { type: current.opts.type || 'general', topic: current.opts.topic || '', mode: current.opts.mode || 'improvisado' };
+    const { sem, fin } = await deepen(r.a, ctx);
+    const s = { id: sid, date: Date.now(), kind: 'libre', topic: ctx.topic, ctx, sem, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
     await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
   }
   const ex = e.evaluate(results, built);
   const main = results[results.length - 1];
-  const ctxE = { type: (built.ctxType) || 'general', topic: built.topic || '' }; const finE = await finalize(main.a, ctxE);
-  const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, analysis: main.a, scores: finE.scores, feedback: finE.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
+  const ctxE = { type: built.ctxType || 'general', topic: built.topic || '', mode: exMode(id) };
+  const { sem, fin } = await deepen(main.a, ctxE);
+  const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, sem, analysis: main.a, scores: fin.scores, feedback: fin.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
   await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); await refresh();
   const prev = sessions.filter((x) => x.kind === id && x.ex && x.id !== sid).map((x) => x.ex.score);
   current = null;
-  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">‹ Ejercicios</a><h1>${esc(e.name)}</h1></header>
-  <section class="result">${scoreRing(ex.score, 140, 'Puntaje del ejercicio')}<p class="sub">${prev.length ? `Antes: ${prev[prev.length - 1]} · mejor: ${Math.max(...prev)}` : 'Primera vez: este es tu punto de partida.'}</p></section>
+  app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><p class="kicker">${esc(e.trains)}</p><h1>${esc(e.name)}</h1></header>
+  <section class="card result">${orb(ex.score, 150, 'puntaje')}<p class="sub" style="margin-top:10px">${prev.length ? `Antes: ${prev[prev.length - 1]} · tu mejor: ${Math.max(...prev)}${ex.score > Math.max(...prev) ? ' · ¡nuevo récord!' : ''}` : 'Primera vez: este es tu punto de partida.'}</p></section>
   <section class="card"><ul class="lines">${ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>
-  <div class="row2"><button class="btn primary" data-go="ex:${id}">Otra vez</button><a class="btn" href="#sesion/${sid}">Ver la toma</a></div>
-  <a class="btn ghost wide" href="#ejercicios">Otro ejercicio</a>`;
+  <div class="row2"><button class="btn primary" data-go="ex:${id}">${icon('shuffle')} Otra vez, otro tema</button><a class="btn" href="#sesion/${sid}">Ver mi informe</a></div>
+  <a class="btn ghost wide" href="#ejercicios">Otro entrenamiento</a>`;
 }
 // Si el reconocedor no entendió bien, se puede volver a transcribir la misma toma con otro motor
 function retxCard(a) {
@@ -218,10 +280,10 @@ async function retranscribe(id, eng) {
   const pcm = await decodeFile(new File([blob], 'toma.wav'));
   current = { busy: true };
   try {
-    const r = await analyzeTake(pcm, null, eng);
+    const r = await analyzeTake(pcm, null, eng, 'Pasando a texto otra vez');
     if (!r) return;
     if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
-    s.analysis = r.a; const fin = await finalize(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '' }); s.scores = fin.scores; s.feedback = fin.feedback;
+    s.analysis = r.a; const { sem, fin } = await deepen(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '', mode: 'preparado' }); s.sem = sem; s.scores = fin.scores; s.feedback = fin.feedback;
     await store.saveSession(s); await refresh();
   } finally { current = null; sessionView(id); }
 }
@@ -238,33 +300,51 @@ async function sessionView(id) {
   if (!s) { location.hash = '#inicio'; return; }
   await freqReady;
   const a = s.analysis;
-  if (!s.ctx) s.ctx = { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '' };
+  if (!s.ctx) s.ctx = { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '', mode: 'preparado' };
+  if (!s.ctx.mode) s.ctx.mode = s.kind === 'libre' ? 'preparado' : exMode(s.kind) || 'preparado';
   const blob = await store.getAudio(id); const aurl = blob ? URL.createObjectURL(blob) : '';
   const b0 = baseline(sessions); const base = b0 && b0.dims ? b0.dims : null;
-  const prompt = a.hasWords ? correctionPrompt(a, s.scores, s.ctx, fullReport(a, s.ctx).S) : '';
-  const exLine = s.ex ? `<section class="card"><h3>${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Ejercicio')}: ${s.ex.score}/100</h3><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
-  const actions = `<div class="row2"><button class="btn" data-go="ex:repite" ${a.hasWords ? '' : 'disabled'}>Repetir la frase más floja</button><button class="btn" data-go="ex:libre">Otra toma</button></div>`;
-  const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions });
-  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">‹ Inicio</a><h1>Tu informe</h1><p class="sub">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.topic && s.kind !== 'libre' ? ' · ' + esc(s.topic) : ''}${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : ''}</p></header>
+  const R0 = fullReport(a, { ...s.ctx, sem: s.sem || null });
+  const prompt = a.hasWords ? correctionPrompt(a, R0.D, { ...s.ctx, typeName: (TYPES[s.ctx.type] || TYPES.general).as || (TYPES[s.ctx.type] || TYPES.general).name.toLowerCase() }, R0, historyPattern(id)) : '';
+  const exLine = s.ex ? `<section class="card"><h3>${icon('train')} ${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Entrenamiento')}: ${s.ex.score}/100</h3><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
+  const actions = `<div class="row2"><button class="btn" data-go="ex:repite" ${a.hasWords ? '' : 'disabled'}>Repetir mi frase más floja</button><button class="btn" data-go="ex:libre">${icon('mic')} Otra toma</button></div>`;
+  const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions, prevAvg: recentAvg(5, id) });
+  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">${icon('back')} Inicio</a><p class="sub" style="margin:0">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : s.kind === 'archivo' ? ' · audio importado' : ''}</p></header>
   <div id="rep">${html}</div>
-  <div class="row2"><button class="btn primary" data-go="ex:libre">Otra toma</button><button class="btn ghost" data-del="${id}">Borrar esta toma</button></div>`;
+  <div class="row2"><button class="btn primary" data-go="ex:libre">${icon('mic')} Otra toma</button><button class="btn ghost" data-del="${id}">Borrar esta toma</button></div>`;
   const root = $('#rep');
-  bindReport(root, { audioUrl: aurl, a, F: R.F, onCtx: async (ctx) => {
-    const y = scrollY; s.ctx = ctx; S.lastType = ctx.type; store.saveSettings(S);
-    const fin = await finalize(a, ctx); s.scores = fin.scores; s.feedback = fin.feedback; await store.saveSession(s); await refresh();
-    await sessionView(id); scrollTo(0, y);
+  const rep = bindReport(root, { audioUrl: aurl, a, F: R.F, onCtx: async (ctx) => {
+    S.lastType = ctx.type; if (ctx.mode !== 'leido') S.lastMode = ctx.mode; store.saveSettings(S);
+    current = { busy: true }; busyView('Recalculando tu informe', '', a.hasWords ? [] : ['asr', 'sem']); busyStage('voz', 1);
+    try {
+      let sem = s.sem;
+      if (a.hasWords && ctx.mode !== 'leido') {
+        if (!sem || !sem.units || !sem.units.length) sem = await semFor(a, ctx, (m) => busyStage('sem', 0.3, m));
+        else if (ctx.topic !== (sem.topic || '')) { busyStage('sem', 0.4, 'Midiendo la relación con el tema…'); try { sem = { ...sem, topic: ctx.topic, topicV: ctx.topic ? (await embed([ctx.topic]))[0] : null }; } catch (e) { void e; } }
+      }
+      busyStage('rep', 0.5); s.ctx = ctx; s.sem = sem; const fin = await finalize(a, ctx, sem); s.scores = fin.scores; s.feedback = fin.feedback; await store.saveSession(s); await refresh();
+    } finally { current = null; await sessionView(id); }
   } });
-  current = { view: 'session', s, prompt }; current.busy = false;
+  current = { view: 'session', s, prompt, rep }; current.busy = false;
+}
+// Lo que se repite en tus últimas tomas (para el mensaje a Claude)
+function historyPattern(exclude) {
+  const L = libres().filter((s) => s.id !== exclude).slice(-5); if (L.length < 2) return [];
+  const cnt = {}; for (const s of L) { const f = s.feedback; if (!f) continue; [f.worst, ...(f.others || [])].filter(Boolean).forEach((x) => { const k = (x.text || '').split('.')[0].replace(/\d+(,\d+)?/g, 'N').slice(0, 60); cnt[k] = (cnt[k] || 0) + 1; }); }
+  return Object.entries(cnt).filter(([, n]) => n >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, n]) => `${k} (${n} de ${L.length})`);
 }
 // ---------- progreso ----------
 function progressView() {
   const L = sessions.filter((s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo'));
   const series = [['Puntaje general', (s) => s.scores.general, true], ['Muletillas por minuto', (s) => s.analysis.perMin.muletillas + s.analysis.perMin.rellenos, false], ['Pausas de duda por minuto', (s) => s.analysis.perMin.pausasDuda, false], ['Variedad de tono', (s) => s.analysis.pitch.sdSt, true], ['Sílabas por segundo', (s) => s.analysis.rate.sps, null]];
   const exs = Object.keys(EXERCISES).filter((k) => k !== 'libre').map((k) => ({ k, list: sessions.filter((s) => s.kind === k && s.ex) })).filter((x) => x.list.length);
-  app.innerHTML = `<header class="bar"><h1>Tu progreso</h1><p class="sub">${L.length} tomas libres · ${streak()} días seguidos</p></header>
+  const avg = recentAvg(5), first = L.length >= 4 ? L.slice(0, 3) : null;
+  const firstAvg = first ? Math.round(first.reduce((x, s) => x + s.scores.general, 0) / first.length) : null;
+  app.innerHTML = `<header class="bar"><p class="kicker">Progreso</p><h1>Cómo vas cambiando</h1><p class="sub">${L.length} tomas libres · ${streak()} días seguidos</p></header>
+  ${avg ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${firstAvg != null ? (avg.general - firstAvg >= 0 ? `+${avg.general - firstAvg} desde que empezaste` : `${avg.general - firstAvg} desde que empezaste`) : 'Tu nivel actual'}</h2><div class="dims">${DIMS.filter((d) => avg[d.id] != null).map((d) => `<div class="dm ${avg[d.id] < 60 ? 'low' : ''}"><span>${esc(d.name)}</span><i><b style="width:${avg[d.id]}%"></b></i><em>${avg[d.id]}</em></div>`).join('')}</div></div></section>` : ''}
   ${L.length < 2 ? '<section class="card"><p>Con dos o más tomas de "Hablar libre" aquí ves cómo vas cambiando.</p></section>' : series.map(([t], i) => `<section class="card"><h3>${t}</h3><canvas class="chart" data-i="${i}" height="110"></canvas></section>`).join('')}
   ${exs.length ? `<section class="card"><h3>Ejercicios</h3><table class="tbl"><thead><tr><th>Ejercicio</th><th>Veces</th><th>Última</th><th>Mejor</th></tr></thead><tbody>${exs.map((x) => `<tr><td>${esc(EXERCISES[x.k].name)}</td><td>${x.list.length}</td><td>${x.list[x.list.length - 1].ex.score}</td><td>${Math.max(...x.list.map((s) => s.ex.score))}</td></tr>`).join('')}</tbody></table></section>` : ''}
-  <a class="btn ghost wide" href="#historial">Ver todas las tomas</a>
+  <a class="btn wide" href="#historial">Ver todas las tomas</a>
   ${nav('progreso')}`;
   if (L.length >= 2) document.querySelectorAll('canvas.chart').forEach((c) => { const [, f, upGood] = series[+c.dataset.i]; drawLine(c, L.map(f), upGood); });
 }
@@ -280,16 +360,16 @@ function drawLine(c, vals, upGood) {
 }
 function historyView() {
   const list = [...sessions].reverse();
-  app.innerHTML = `<header class="bar"><a href="#progreso" class="back">‹ Progreso</a><h1>Todas las tomas</h1></header>
-  <section class="list">${list.map((s) => `<a class="item" href="#sesion/${s.id}"><b>${esc(s.kind === 'libre' ? 'Hablar libre' : s.kind === 'archivo' ? 'Audio importado' : (EXERCISES[s.kind] || {}).name || s.kind)}</b><span>${fmtDate(s.date)} · ${Math.round(s.seconds || 0)} s · ${s.ex ? s.ex.score : s.scores ? s.scores.general : '–'}/100</span></a>`).join('') || '<p class="card">Todavía no hay tomas.</p>'}</section>`;
+  app.innerHTML = `<header class="bar"><a href="#progreso" class="back">${icon('back')} Progreso</a><h1>Todas las tomas</h1></header>
+  <section class="list">${list.map((s) => `<a class="item" href="#sesion/${s.id}"><div><b>${esc(s.kind === 'libre' ? 'Hablar libre' : s.kind === 'archivo' ? 'Audio importado' : (EXERCISES[s.kind] || {}).name || s.kind)}</b><span>${fmtDate(s.date)} · ${Math.round(s.seconds || 0)} s${s.ctx && s.ctx.topic ? ' · ' + esc(s.ctx.topic.slice(0, 40)) : ''}</span></div><em>${s.ex ? s.ex.score : s.scores ? s.scores.general : '–'}</em></a>`).join('') || '<p class="card">Todavía no hay tomas.</p>'}</section>`;
 }
 
 // ---------- ajustes ----------
 function settingsView() {
   const eng = S.engine;
-  app.innerHTML = `<header class="bar"><h1>Ajustes</h1></header>
+  app.innerHTML = `<header class="bar"><p class="kicker">Ajustes</p><h1>Tu coach, a tu medida</h1></header>
   <section class="card"><h3>Pasar la voz a texto</h3>
-    ${[['auto', 'Automático', `Ahora: ${ENGINES[autoEngine()].name} (${isPhone() ? 'celular' : 'computador'})`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
+    ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
     <p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
     <button class="btn" data-act="lab">Probar los motores con mi voz</button></section>
   <section class="card"><h3>Aviso de "eh" mientras hablas</h3>
@@ -304,14 +384,14 @@ function settingsView() {
   <section class="card"><h3>Meta diaria</h3><input type="range" id="goal" min="5" max="30" step="5" value="${S.minutesGoal}"><p class="hint" id="goalv">${S.minutesGoal} minutos al día</p></section>
   <section class="card"><h3>Espacio de los modelos</h3><p class="hint" id="stg">Calculando…</p><p class="hint">Los motores se guardan en tu equipo para funcionar sin internet. Si borras su espacio, se vuelven a bajar la próxima vez que los uses. Tus tomas no se tocan.</p><button class="btn ghost" data-act="freemodels">Liberar el espacio de los modelos</button></section>
   <section class="card"><h3>Tus datos</h3><div class="row2"><button class="btn" data-act="export">Guardar copia</button><button class="btn" data-act="import">Cargar copia</button></div><input type="file" id="impf" accept=".json,application/json" hidden><button class="btn ghost" data-act="wipe">Borrar todo</button></section>
-  <p class="foot">Coach de oratoria · Hecho con herramientas libres: Vosk, Whisper (OpenAI), Parakeet (NVIDIA), Transformers.js, pitchy, ONNX Runtime.</p>
+  <p class="foot">Coach de oratoria · Hecho con herramientas libres: Whisper (OpenAI), Parakeet (NVIDIA), Vosk, MiniLM multilingüe, Transformers.js, pitchy, ONNX Runtime.</p>
   ${nav('ajustes')}`;
 }
 
 // ---------- laboratorio: probar motores ----------
 async function labView() {
   const withAudio = []; for (const s of [...sessions].reverse().slice(0, 8)) { if (await store.getAudio(s.id)) withAudio.push(s); }
-  app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">‹ Ajustes</a><h1>Probar los motores</h1><p class="sub">Compara cuánto tardan y qué tan bien te entienden en este equipo.</p></header>
+  app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">${icon('back')} Ajustes</a><h1>Probar los motores</h1><p class="sub">Compara cuánto tardan y qué tan bien te entienden en este equipo.</p></header>
   <section class="card">${withAudio.length ? `<label class="lbl" for="labs">Toma para probar</label><select id="labs" class="inp">${withAudio.map((s) => `<option value="${s.id}">${fmtDate(s.date)} · ${Math.round(s.seconds)} s</option>`).join('')}</select>` : '<p>Primero haz una toma de "Hablar libre".</p>'}
   <div class="row2"><button class="btn" data-lab="vosk" ${withAudio.length ? '' : 'disabled'}>Probar rápido</button><button class="btn" data-lab="whisper" ${withAudio.length ? '' : 'disabled'}>Probar equilibrado</button></div><button class="btn wide" data-lab="parakeet" ${withAudio.length ? '' : 'disabled'}>Probar preciso</button></section>
   <section id="labout"></section>
@@ -361,10 +441,10 @@ async function runLLM() {
 
 // ---------- analizar un archivo ----------
 async function analyzeFile(file) {
-  current = { busy: true }; busyView('Abriendo el archivo', file.name);
+  current = { busy: true }; busyView('Abriendo el archivo', file.name); 
   try {
-    const pcm = await decodeFile(file); const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '' }; const fin = await finalize(a, ctx);
-    await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, ctx, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 });
+    const pcm = await decodeFile(file); const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx);
+    await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 });
     await store.saveAudio(sid, wavBlob(pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid;
   } catch (err) { console.error(err); current = null; toast('No pude abrir ese archivo.'); route(); }
 }
@@ -376,8 +456,12 @@ document.addEventListener('click', async (ev) => {
   const rx = ev.target.closest('[data-retx]'); if (rx) { const m = location.hash.match(/sesion\/([^/?]+)/); if (m) retranscribe(m[1], rx.dataset.retx); return; }
   const del = ev.target.closest('[data-del]'); if (del) { if (await confirmView('¿Borrar esta toma?', 'Se borran sus medidas y su audio.', 'Borrar', 'Cancelar')) { await store.deleteSession(del.dataset.del); await refresh(); location.hash = '#inicio'; } return; }
   const lab = ev.target.closest('[data-lab]'); if (lab) { runLab(lab.dataset.lab); return; }
+  const cat = ev.target.closest('[data-cat]'); if (cat && !ev.target.closest('#rep')) { S.exCat = cat.dataset.cat; store.saveSettings(S); exercisesView(cat.dataset.cat); return; }
+  const iv = ev.target.closest('#imode [data-v], #itype [data-v]'); if (iv && current) { iv.parentElement.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b === iv)); if (iv.parentElement.id === 'imode') { current.opts.mode = iv.dataset.v; $('#imoded').textContent = MODES[iv.dataset.v].desc + (iv.dataset.v === 'improvisado' ? ' La app es más paciente con las pausas y te pide una idea clara con razón y ejemplo.' : ' La app espera un buen inicio, un cierre claro y menos dudas.'); } else current.opts.type = iv.dataset.v; return; }
   const act = ev.target.closest('[data-act]'); if (!act) return; const a = act.dataset.act;
-  if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value; const ty = ($('#ctype') || {}).value; if (ty) { current.opts.type = ty; S.lastType = ty; store.saveSettings(S); } if (t) { current.opts.topic = t; current.built = current.e.build({ topic: t }); } else { const m = (current.built.takes[0].html || '').match(/<p class="topic">([^<]+)<\/p>/); if (m) current.opts.topic = m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"'); } } takeView(); return; }
+  if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value.trim(); current.opts.topic = t || current.opts.topic; current.built = current.e.build({ topic: current.opts.topic }); S.lastType = current.opts.type; S.lastMode = current.opts.mode; store.saveSettings(S); } takeView(); return; }
+  if (a === 'dice') { const b = act; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); const kind = { debate: 'opinion', exposicion: 'explicar', historia: 'historia', venta: 'venta', entrevista: 'pregunta' }[current.opts.type] || 'libre'; current.opts.topic = freshTopic(kind); $('#topic').value = current.opts.topic; return; }
+  if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
   if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; return; }
   if (a === 'file') { $('#file').click(); return; }
@@ -405,8 +489,6 @@ document.addEventListener('change', async (ev) => {
 });
 document.addEventListener('input', (ev) => { if (ev.target.id === 'goal') $('#goalv').textContent = `${ev.target.value} minutos al día`; });
 
-// temas propios: si la persona trajo temas de Claude, a veces salen en "Hablar libre"
-const origBuild = EXERCISES.libre.build; EXERCISES.libre.build = (o) => origBuild({ ...o, topic: o.topic || ((S.topics || []).length && Math.random() < 0.5 ? pick(S.topics) : pick(TEMAS)) });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 refresh().then(route);

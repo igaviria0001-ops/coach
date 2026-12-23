@@ -3,25 +3,37 @@
 
 const cut = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? t : w.slice(0, n).join(' ') + ' […]'; };
 
-// Corrección a fondo de una toma: texto (recortado) + una línea de medidas + pedido de respuesta breve.
-export function correctionPrompt(a, sc, ctx = {}, sum = null) {
-  let text = a.words.map((w) => w.w).join(' ');
-  if (text.split(/\s+/).length > 230) {
-    // si es largo, mando solo las frases más flojas para gastar menos
-    const weak = [...a.sentences].sort((x, y) => (y.fillers + y.hesit) - (x.fillers + x.hesit)).slice(0, 4).sort((x, y) => x.t0 - y.t0);
-    text = weak.map((s) => s.text).join(' […] ');
-  }
-  const top = {}; a.fillers.filter((f) => f.kind !== 'estirada').forEach((f) => { top[f.label] = (top[f.label] || 0) + 1; });
-  const fl = Object.entries(top).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, v]) => `${k}×${v}`).join(', ') || 'ninguna';
-  const met = `${Math.round(a.talkDur)} s; ${a.rate.wpm || '?'} ppm; muletillas: ${fl}; pausas a mitad de frase: ${a.pauses.filter((p) => p.kind !== 'entre ideas').length}; tono ${a.pitch.sdSt < 2 ? 'plano' : 'variado'}; finales que suben: ${a.finals.rising}/${a.finals.statements}; puntaje ${sc.general}/100.`;
-  const TN = { general: 'una charla', exposicion: 'una exposición', entrevista: 'una entrevista', motivacional: 'un discurso motivador', venta: 'presentar un proyecto', debate: 'un debate', historia: 'contar una historia', conversacion: 'una conversación' };
-  const sit = `${TN[ctx.type] || 'una charla'}${ctx.topic ? ` sobre "${cut(ctx.topic, 14)}"` : ''}`;
-  const found = sum && sum.fixes && sum.fixes.length ? ` Mi app ya detectó: ${sum.fixes.map((f) => f.title).join('; ')}.` : '';
-  return `Eres mi coach de oratoria. Responde en español, en máximo 170 palabras, sin saludo ni introducción.
-Situación: ${sit}.
-Esto dije (transcrito automáticamente, puede tener errores): "${cut(text, 260)}"
-Medidas de mi app: ${met}${found}
-No repitas lo que mi app ya detectó. Dame: 1) mi texto mejorado para esa situación, con mis mismas ideas; 2) qué tan claro y convincente es mi mensaje y qué le falta, citando mis palabras exactas; 3) un consejo sobre el orden de mis ideas o mis argumentos.`;
+// Corrección a fondo de una toma: todo el contexto que la app ya sacó, en pocas palabras, para que Claude complemente
+// (lo que la app no puede juzgar: si las ideas convencen, si el razonamiento se sostiene, cómo quedaría mejor dicho).
+const DN = { fluidez: 'fluidez', ritmo: 'ritmo', voz: 'voz', claridad: 'claridad', vocabulario: 'vocabulario', estructura: 'estructura', coherencia: 'coherencia', registro: 'registro', seguridad: 'seguridad', publico: 'público' };
+const MN = { improvisado: 'improvisado', preparado: 'preparado', leido: 'leído en voz alta' };
+export function correctionPrompt(a, D, ctx = {}, R = null, hist = []) {
+  // transcripción con marcas: [eh] muletilla, / pausa larga. Si es larga: principio y final.
+  const fillAt = new Set(); for (const f of a.fillers || []) if (f.i >= 0 && f.kind !== 'estirada') for (let k = 0; k < Math.max(1, f.n); k++) fillAt.add(f.i + k);
+  const W = a.words || []; const tk = [];
+  for (let i = 0; i < W.length; i++) { tk.push({ t: W[i].s, s: fillAt.has(i) ? `[${W[i].w.replace(/[.,]/g, '')}]` : W[i].w }); const g = i + 1 < W.length ? W[i + 1].s - W[i].e : 0; if (g >= 1.2) tk.push({ t: W[i].e + 0.001, s: '/' }); }
+  for (const f of a.fillers || []) if (f.i < 0 && f.kind !== 'estirada') tk.push({ t: f.t, s: '[eh]' }); // los "eh" que solo oyó el análisis del sonido
+  const toks = tk.sort((x, y) => x.t - y.t).map((x) => x.s);
+  let text = toks.join(' ');
+  if (toks.length > 300) text = toks.slice(0, 170).join(' ') + ' […] ' + toks.slice(-110).join(' ');
+  const T = ctx.typeName || ({ general: 'una charla', exposicion: 'una exposición', entrevista: 'una entrevista', motivacional: 'un discurso motivador', venta: 'presentar un proyecto', debate: 'un debate', historia: 'contar una historia', conversacion: 'una conversación' })[ctx.type] || 'una charla';
+  const sit = `${T}, ${MN[ctx.mode] || 'preparado'}${ctx.topic ? `, tema: "${cut(ctx.topic, 16)}"` : ''}`;
+  const dims = D ? Object.keys(DN).filter((k) => D[k] != null).map((k) => `${DN[k]} ${D[k]}`).join(', ') : '';
+  const fixes = R && R.S ? R.S.fixes.map((f) => f.title) : [];
+  const more = R && R.F ? R.F.filter((f) => f.kind === 'mejorar' && !fixes.includes(f.title)).slice(0, 5).map((f) => f.title) : [];
+  const goods = R && R.S ? R.S.goods.map((f) => f.title) : [];
+  const L = R && R.L && R.L.ok ? R.L : null;
+  const extra = L ? `; palabras clave: ${L.keywords.slice(0, 4).map((k) => k.form).join(', ') || '—'}; registro ${L.register.label}; ${L.nConnTypes} tipos de conectores` : '';
+  const histTxt = hist.length ? `\nSe repite en mis últimas tomas: ${hist.join('; ')}.` : '';
+  return `Eres mi coach de oratoria. Responde en español, en máximo 230 palabras, sin saludo ni introducción.
+Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.
+Mi app ya midió (0 a 100): ${dims || 'sin datos'}. General ${D ? D.general : '?'}.
+Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}. Lo que hago bien: ${goods.join('; ') || '—'}.${histTxt}
+Transcripción automática (puede tener errores; [ ] = muletilla, / = pausa larga): "${text}"
+No repitas lo que mi app ya dijo. Compleméntalo:
+1) Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas.
+2) Lo que una app no puede juzgar: si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje. Cita mis palabras.
+3) Tres ajustes concretos para mi próxima toma.`;
 }
 
 // Un solo mensaje que trae muchas preguntas o temas: se pegan en la app y duran muchas sesiones.

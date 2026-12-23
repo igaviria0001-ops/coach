@@ -55,4 +55,18 @@ assert.ok(sc.general >= 0 && sc.general <= 100 && fb.best && fb.best.text);
   const R3 = fullReport({ ...a, words: w2, hasWords: true, punct: true }, { type: 'general', mode: 'improvisado' });
   assert.ok(R3.F.some((f) => /error/.test(f.title)) && R3.F.some((f) => /doble/.test(f.title)), 'hallazgos de conectores ' + R3.F.map((f) => f.title).join(' | '));
 }
+// todos los ejercicios se arman y se evalúan sin errores
+{
+  const mem = {}; globalThis.localStorage = { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = String(v); } };
+  const { EXERCISES } = await import('../src/exercises.js'); const { freshTopic, topicCount } = await import('../src/topics.js');
+  const txt = 'Hoy quiero explicarles por qué el agua es importante. Por ejemplo, sin agua no hay vida. Además, cuidarla es fácil. En conclusión, los invito a cerrar la llave.';
+  const ws = W(txt).map((w) => ({ w: w.w, s: w.start, e: w.end }));
+  const aw = { ...a, words: ws, hasWords: true, punct: true };
+  for (const [id, e] of Object.entries(EXERCISES)) {
+    const b = e.build({ last: null, option: e.options ? e.options[0].id : undefined, ownQuestions: [] });
+    if (b.error) continue; assert.ok(b.takes && b.takes.length, 'tomas ' + id);
+    if (e.evaluate) { const ev = e.evaluate(b.takes.map((t) => ({ a: aw, take: t, pcm: new Float32Array(16000) })), b); assert.ok(ev.score >= 0 && ev.score <= 100 && ev.lines.length, 'evaluar ' + id); }
+  }
+  const T = new Set(); for (let i = 0; i < 300; i++) T.add(freshTopic()); assert.ok(T.size > 250 && topicCount() > 2500, 'variedad de temas ' + T.size + ' ' + topicCount());
+}
 console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllables, med: a.pitch.median, pausas: a.pauses.length, sc }));
