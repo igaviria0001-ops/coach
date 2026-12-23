@@ -2,7 +2,7 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, isPhone } from './asr.js';
+import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone } from './asr.js';
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { TEMAS, pick } from './content.js';
@@ -155,11 +155,15 @@ async function stopTake() {
   await processAll();
 }
 function busyView(title, msg) { app.innerHTML = `<section class="busy"><div class="spin" aria-hidden="true"></div><h2>${esc(title)}</h2><p id="busymsg">${esc(msg || '')}</p><div class="bar-p"><i id="busyp"></i></div></section>`; }
-async function analyzeTake(pcm, take) {
-  let eng = take && take.noAsr ? 'none' : engineNow();
+async function analyzeTake(pcm, take, force) {
+  let eng = force || (take && take.noAsr ? 'none' : engineNow());
   if (eng === 'parakeet' && !parakeetCached() && !S.askedPk) {
     const ok = await confirmView('¿Bajo el reconocedor preciso?', `Pesa unos 700 MB y se baja una sola vez. Conviene con wifi. Si prefieres, uso el rápido (39 MB).`, 'Bajarlo', 'Usar el rápido');
     S.askedPk = true; if (!ok) { S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
+  }
+  if (eng === 'whisper' && !whisperCached() && !S.askedWh) {
+    const ok = await confirmView('¿Bajo el reconocedor equilibrado?', 'Pesa unos 240 MB y se baja una sola vez. Te entiende mucho mejor que el rápido. Conviene con wifi. Si prefieres, uso el rápido (39 MB).', 'Bajarlo', 'Usar el rápido');
+    S.askedWh = true; if (!ok) { S.engine = 'vosk'; eng = 'vosk'; } store.saveSettings(S);
   }
   let tr = { words: [], punct: false, engine: eng };
   if (eng !== 'none') {
@@ -169,7 +173,7 @@ async function analyzeTake(pcm, take) {
   } else busyView('Analizando tu voz', 'Midiendo ritmo, pausas y tono…');
   await new Promise((r) => setTimeout(r, 30));
   const a = analyze(pcm, tr.words, { punct: tr.punct, fillerConfig: { enabled: S.fillers, custom: S.custom } });
-  a.engine = tr.engine;
+  a.engine = tr.engine; a.asrDoubt = tr.engine === 'vosk' && voskDoubt(tr.words);
   return { a, sc: scores(a) };
 }
 async function processAll() {
@@ -193,6 +197,24 @@ async function processAll() {
   <section class="card"><ul class="lines">${ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>
   <div class="row2"><button class="btn primary" data-go="ex:${id}">Otra vez</button><a class="btn" href="#sesion/${sid}">Ver la toma</a></div>
   <a class="btn ghost wide" href="#ejercicios">Otro ejercicio</a>`;
+}
+// Si el reconocedor no entendió bien, se puede volver a transcribir la misma toma con otro motor
+function retxCard(a) {
+  const others = ['whisper', 'parakeet', 'vosk'].filter((k) => k !== a.engine);
+  const btns = others.map((k) => `<button class="btn${a.asrDoubt && k === 'whisper' ? ' primary' : ''}" data-retx="${k}">${esc(ENGINES[k].name)}</button>`).join('');
+  if (a.asrDoubt) return `<section class="card warn"><h3>Puede que no te haya entendido bien</h3><p>El reconocedor rápido dudó en muchas palabras, así que las muletillas y el texto pueden estar mal. Vuelve a pasar esta misma toma a texto con otro motor: tus medidas de ritmo, tono y volumen no cambian.</p><div class="row2">${btns}</div></section>`;
+  return `<details class="card retx"><summary>¿El texto no es lo que dijiste? Pásalo a texto con otro motor</summary><div class="row2">${btns}</div></details>`;
+}
+async function retranscribe(id, eng) {
+  const s = sessions.find((x) => x.id === id) || await store.getSession(id); const blob = await store.getAudio(id); if (!s || !blob) return;
+  const pcm = await decodeFile(new File([blob], 'toma.wav'));
+  current = { busy: true };
+  try {
+    const r = await analyzeTake(pcm, null, eng);
+    if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
+    s.analysis = r.a; s.scores = r.sc; if (s.kind === 'libre') s.feedback = feedback(r.a, r.sc);
+    await store.saveSession(s); await refresh();
+  } finally { current = null; sessionView(id); }
 }
 function confirmView(title, msg, yes, no) {
   return new Promise((res) => {
@@ -235,6 +257,7 @@ async function sessionView(id) {
   </section>
   ${fb.others && fb.others.length ? `<section class="card"><h3>También</h3><ul class="lines">${fb.others.map((o) => `<li>${esc(o.text)}</li>`).join('')}</ul></section>` : ''}
   ${aurl ? `<section class="card"><audio id="aud" src="${aurl}" controls preload="metadata"></audio>${a.hasWords ? '<p class="hint">Toca cualquier palabra para oír ese momento. <span class="w fill">rojo</span> muletilla · <span class="w str">ámbar</span> sílaba estirada · <span class="pz bad">|</span> pausa de duda · <span class="pz ok">|</span> pausa entre ideas</p>' : ''}</section>` : ''}
+  ${blob ? retxCard(a) : ''}
   ${a.hasWords ? `<section class="card tx" id="tx">${tx}</section>` : '<section class="card"><p>Esta toma no tiene transcripción, así que muestro solo lo que se mide por el sonido.</p></section>'}
   <section class="card"><h3>Cómo sonó tu tono</h3><canvas id="contour" height="120"></canvas><p class="hint">Línea: tono. Barras grises: volumen. Mientras más sube y baja la línea en las palabras importantes, menos plano suena.</p></section>
   <section class="nums">
@@ -315,7 +338,7 @@ function settingsView() {
   <section class="card"><h3>Meta diaria</h3><input type="range" id="goal" min="5" max="30" step="5" value="${S.minutesGoal}"><p class="hint" id="goalv">${S.minutesGoal} minutos al día</p></section>
   <section class="card"><h3>Espacio de los modelos</h3><p class="hint" id="stg">Calculando…</p><p class="hint">Los motores se guardan en tu equipo para funcionar sin internet. Si borras su espacio, se vuelven a bajar la próxima vez que los uses. Tus tomas no se tocan.</p><button class="btn ghost" data-act="freemodels">Liberar el espacio de los modelos</button></section>
   <section class="card"><h3>Tus datos</h3><div class="row2"><button class="btn" data-act="export">Guardar copia</button><button class="btn" data-act="import">Cargar copia</button></div><input type="file" id="impf" accept=".json,application/json" hidden><button class="btn ghost" data-act="wipe">Borrar todo</button></section>
-  <p class="foot">Coach de oratoria · Hecho con herramientas libres: Vosk, Parakeet (NVIDIA), pitchy, ONNX Runtime.</p>
+  <p class="foot">Coach de oratoria · Hecho con herramientas libres: Vosk, Whisper (OpenAI), Parakeet (NVIDIA), Transformers.js, pitchy, ONNX Runtime.</p>
   ${nav('ajustes')}`;
 }
 
@@ -324,7 +347,7 @@ async function labView() {
   const withAudio = []; for (const s of [...sessions].reverse().slice(0, 8)) { if (await store.getAudio(s.id)) withAudio.push(s); }
   app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">‹ Ajustes</a><h1>Probar los motores</h1><p class="sub">Compara cuánto tardan y qué tan bien te entienden en este equipo.</p></header>
   <section class="card">${withAudio.length ? `<label class="lbl" for="labs">Toma para probar</label><select id="labs" class="inp">${withAudio.map((s) => `<option value="${s.id}">${fmtDate(s.date)} · ${Math.round(s.seconds)} s</option>`).join('')}</select>` : '<p>Primero haz una toma de "Hablar libre".</p>'}
-  <div class="row2"><button class="btn" data-lab="vosk" ${withAudio.length ? '' : 'disabled'}>Probar rápido</button><button class="btn" data-lab="parakeet" ${withAudio.length ? '' : 'disabled'}>Probar preciso</button></div></section>
+  <div class="row2"><button class="btn" data-lab="vosk" ${withAudio.length ? '' : 'disabled'}>Probar rápido</button><button class="btn" data-lab="whisper" ${withAudio.length ? '' : 'disabled'}>Probar equilibrado</button></div><button class="btn wide" data-lab="parakeet" ${withAudio.length ? '' : 'disabled'}>Probar preciso</button></section>
   <section id="labout"></section>
   <section class="card"><h3>IA local (experimental)</h3><p>Un modelo pequeño (Qwen 2.5 de 1,5B, 1 GB) que corre en tu equipo y escribe una corrección sin usar Claude. En mis pruebas los modelos chicos a veces cambian lo que dijiste o inventan consejos, así que tómalo como prueba.</p><button class="btn" data-act="llm" ${withAudio.length ? '' : 'disabled'}>Probar con mi última toma</button><div id="llmout"></div></section>`;
 }
@@ -384,6 +407,7 @@ async function analyzeFile(file) {
 document.addEventListener('click', async (ev) => {
   const go = ev.target.closest('[data-go]'); if (go) { ev.preventDefault(); const [k, v] = go.dataset.go.split(':'); if (k === 'ex') startExercise(v); return; }
   const opt = ev.target.closest('[data-opt]'); if (opt) { const [id, o] = opt.dataset.opt.split('|'); startExercise(id, { option: isNaN(+o) ? o : +o }); return; }
+  const rx = ev.target.closest('[data-retx]'); if (rx) { const m = location.hash.match(/sesion\/([^/?]+)/); if (m) retranscribe(m[1], rx.dataset.retx); return; }
   const del = ev.target.closest('[data-del]'); if (del) { if (await confirmView('¿Borrar esta toma?', 'Se borran sus medidas y su audio.', 'Borrar', 'Cancelar')) { await store.deleteSession(del.dataset.del); await refresh(); location.hash = '#inicio'; } return; }
   const lab = ev.target.closest('[data-lab]'); if (lab) { runLab(lab.dataset.lab); return; }
   const act = ev.target.closest('[data-act]'); if (!act) return; const a = act.dataset.act;

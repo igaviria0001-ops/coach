@@ -112,3 +112,5 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .foot{color:var(--mute);font-size:13px;text-align:center;margin:20px 0}
 audio{width:100%}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+details.retx summary{cursor:pointer;color:var(--mute);font-size:.92rem}details.retx[open] summary{margin-bottom:10px}

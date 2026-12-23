@@ -12,7 +12,7 @@ const isolate = (r) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  const heavy = /\/(models|ort|wllama|chunks)\//.test(url.pathname);
+  const heavy = /\/(models|ort|ort-tf|wllama|chunks)\//.test(url.pathname);
   if (heavy) {
     e.respondWith(caches.open('assets').then(async (c) => { const hit = await c.match(e.request); if (hit) return isolate(hit); const r = await fetch(e.request); if (r.ok) c.put(e.request, r.clone()); return isolate(r); }));
     return;

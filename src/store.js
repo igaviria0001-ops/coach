@@ -19,7 +19,7 @@ export async function saveAudio(id, blob) {
 }
 export const getAudio = (id) => tx('audio', 'readonly', (st) => st.get(id));
 
-const DEF = { engine: 'auto', liveFiller: 'off', fillers: {}, custom: [], minutesGoal: 10, name: '', askedPk: false };
+const DEF = { engine: 'auto', liveFiller: 'off', fillers: {}, custom: [], minutesGoal: 10, name: '', askedPk: false, askedWh: false };
 export function settings() { try { return { ...DEF, ...JSON.parse(localStorage.getItem('coach-settings') || '{}') }; } catch { return { ...DEF }; } }
 export function saveSettings(s) { try { localStorage.setItem('coach-settings', JSON.stringify(s)); } catch { /* nada */ } }
 

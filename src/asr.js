@@ -1,10 +1,13 @@
-// Pasar la voz a texto en el propio equipo, gratis. Dos motores:
-//  - Rápido (Vosk, 39 MB): va bien en celulares. Sin puntuación.
-//  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación. Mejor en computador.
+// Pasar la voz a texto en el propio equipo, gratis. Tres motores:
+//  - Rápido (Vosk, 39 MB): instantáneo, pero se equivoca mucho con micrófonos de celular o habla natural. Sin puntuación.
+//  - Equilibrado (Whisper small, ~240 MB, se baja una vez): muy bueno en español y liviano para el celular. Con puntuación.
+//    No escribe los "eh": esos los detecta el análisis del sonido.
+//  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación y con los "eh". Mejor en computador.
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
 export const ENGINES = {
-  vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · ideal en celular', mb: 39, punct: false },
+  vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
+  whisper: { name: 'Equilibrado', detail: 'Whisper small · unos 240 MB la primera vez · ideal en celular', mb: 240, punct: true },
   parakeet: { name: 'Preciso', detail: 'Parakeet v3 · unos 700 MB la primera vez · ideal en computador', mb: 700, punct: true },
   none: { name: 'Sin transcripción', detail: 'Solo ritmo, pausas, tono, volumen y "eh" por sonido', mb: 0, punct: false },
 };
@@ -12,7 +15,8 @@ export const ENGINES = {
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 export function autoEngine() {
   const mem = navigator.deviceMemory || 4;
-  return !isPhone() && mem >= 8 ? 'parakeet' : 'vosk';
+  if (!isPhone() && mem >= 8) return 'parakeet';
+  return mem >= 3 ? 'whisper' : 'vosk';
 }
 
 // ---------- Vosk ----------
@@ -76,10 +80,82 @@ async function parakeetRecognize(model, pcm16k, onProgress) {
   void dur; return words;
 }
 
+// ---------- Whisper (transformers.js) ----------
+let wh = null;
+async function loadWhisper(onStatus) {
+  if (wh) return wh;
+  onStatus && onStatus('Preparando el reconocedor equilibrado…');
+  const T = await import('@huggingface/transformers');
+  T.env.allowLocalModels = false;
+  T.env.backends.onnx.wasm.wasmPaths = new URL('ort-tf/', location.href).href;
+  const seen = {};
+  wh = await T.pipeline('automatic-speech-recognition', 'Xenova/whisper-small', {
+    dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm',
+    progress_callback: (p) => {
+      if (p.status !== 'progress' || !p.total) return; seen[p.file] = [p.loaded, p.total];
+      const tot = Object.values(seen).reduce((a, x) => a + x[1], 0), got = Object.values(seen).reduce((a, x) => a + x[0], 0);
+      if (tot > 5e6) onStatus && onStatus(`Bajando el reconocedor equilibrado (solo la primera vez): ${Math.round((got / tot) * 100)} %`);
+    },
+  });
+  localStorage.setItem('wh-ok', '1');
+  return wh;
+}
+// trozos de 12 a 20 s cortados en el silencio más hondo: Whisper trabaja con ventanas de 30 s y se confunde menos con trozos cortos
+function silenceCuts(pcm, minS = 12, maxS = 20) {
+  const SR = 16000, win = 320, e = [];
+  for (let i = 0; i + win <= pcm.length; i += win) { let a = 0; for (let k = 0; k < win; k++) a += pcm[i + k] * pcm[i + k]; e.push(a); }
+  const cuts = [0]; let last = 0;
+  while (pcm.length - last > (maxS + 2) * SR) {
+    const lo = Math.floor((last + minS * SR) / win), hi = Math.floor((last + maxS * SR) / win); let best = lo;
+    for (let j = lo; j < hi; j++) if (e[j] < e[best]) best = j;
+    last = best * win; cuts.push(last);
+  }
+  cuts.push(pcm.length); return cuts;
+}
+// Whisper a veces repite una frase en bucle: se quita lo que se repite más de 2 veces seguidas
+function dropLoops(words) {
+  const out = [];
+  for (const w of words) {
+    out.push(w);
+    for (let n = 1; n <= 6; n++) {
+      if (out.length < n * 3) continue;
+      const k = out.length; const key = (i) => out.slice(i, i + n).map((x) => x.w.toLowerCase()).join(' ');
+      if (key(k - n) === key(k - 2 * n) && key(k - n) === key(k - 3 * n)) { out.splice(k - n, n); break; }
+    }
+  }
+  return out;
+}
+async function whisperRecognize(asr, pcm16k, onProgress) {
+  const cuts = silenceCuts(pcm16k); let words = [];
+  for (let c = 0; c < cuts.length - 1; c++) {
+    const off = cuts[c] / 16000;
+    const r = await asr(pcm16k.subarray(cuts[c], cuts[c + 1]), { language: 'spanish', task: 'transcribe', return_timestamps: 'word' });
+    for (const ch of r.chunks || []) { const t = (ch.text || '').trim(); if (!t) continue; const a = ch.timestamp[0] ?? 0, b = ch.timestamp[1] ?? a + 0.3; words.push({ w: t, start: a + off, end: Math.max(a + 0.05, b) + off }); }
+    onProgress && onProgress(cuts[c + 1] / pcm16k.length);
+  }
+  words = dropLoops(words);
+  return words;
+}
+
+// Antes de reconocer: quita el zumbido grave y sube el volumen si la grabación quedó baja (no cambia el audio guardado ni las medidas)
+export function forAsr(pcm) {
+  const out = new Float32Array(pcm.length); let y1 = 0, x1 = 0; const a = Math.exp(-2 * Math.PI * 70 / 16000);
+  for (let i = 0; i < pcm.length; i++) { const y = a * (y1 + pcm[i] - x1); x1 = pcm[i]; y1 = y; out[i] = y; }
+  const abs = Float32Array.from(out, Math.abs).sort(); const pk = abs[Math.floor(abs.length * 0.999)] || 1e-6;
+  const g = Math.min(20, 0.5 / pk); if (g > 1.05) for (let i = 0; i < out.length; i++) out[i] *= g;
+  return out;
+}
+
 // Pasa a texto con el motor elegido. Devuelve {words, engine, punct, ms}.
 export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) {
   const t0 = performance.now();
   if (engine === 'none') return { words: [], engine, punct: false, ms: 0 };
+  pcm16k = forAsr(pcm16k);
+  if (engine === 'whisper') {
+    const m = await loadWhisper(onStatus); onStatus && onStatus('Escuchando lo que dijiste…');
+    const words = await whisperRecognize(m, pcm16k, onProgress);
+    return { words, engine, punct: true, ms: performance.now() - t0 };
+  }
   if (engine === 'parakeet') {
     const m = await loadParakeet(onStatus); onStatus && onStatus('Escuchando lo que dijiste…');
     const words = await parakeetRecognize(m, pcm16k, onProgress);
@@ -91,3 +167,10 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
 }
 
 export const parakeetCached = () => localStorage.getItem('pk-ok') === '1';
+export const whisperCached = () => localStorage.getItem('wh-ok') === '1';
+// ¿El rápido entendió mal? Vosk da una confianza por palabra; si muchas salen bajas, conviene otro motor.
+export function voskDoubt(words) {
+  const c = words.filter((w) => typeof w.conf === 'number'); if (c.length < 6) return false;
+  const low = c.filter((w) => w.conf < 0.6).length / c.length; const avg = c.reduce((a, w) => a + w.conf, 0) / c.length;
+  return low > 0.2 || avg < 0.8;
+}

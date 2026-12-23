@@ -12,6 +12,7 @@ fs.writeFileSync('dist/sw.js', fs.readFileSync('src/sw.js', 'utf8').replace('__V
 // motor de ONNX (para Parakeet) y de llama.cpp (IA local), servidos desde la propia app
 fs.mkdirSync('dist/ort', { recursive: true });
 for (const f of fs.readdirSync('node_modules/onnxruntime-web/dist')) if (/^ort-wasm-simd-threaded(\.jsep)?\.(wasm|mjs)$/.test(f)) fs.copyFileSync('node_modules/onnxruntime-web/dist/' + f, 'dist/ort/' + f);
+{ const d = 'node_modules/@huggingface/transformers/node_modules/onnxruntime-web/dist'; fs.mkdirSync('dist/ort-tf', { recursive: true }); for (const f of fs.readdirSync(d)) if (/^ort-wasm-simd-threaded.*\.(wasm|mjs)$/.test(f)) fs.copyFileSync(d + '/' + f, 'dist/ort-tf/' + f); }
 fs.mkdirSync('dist/wllama', { recursive: true });
 fs.copyFileSync('node_modules/@wllama/wllama/esm/wasm/wllama.wasm', 'dist/wllama/wllama.wasm');
 if (fs.existsSync('models')) fs.cpSync('models', 'dist/models', { recursive: true });

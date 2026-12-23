@@ -55,7 +55,9 @@ export function findFillers(words, { enabled = null, custom = [], punct = false 
   for (let i = 0; i < N.length; i++) {
     if (used.has(i)) continue;
     const a = N[i], b = N[i + 1] || '', c3 = N[i + 2] || '', C = ctx(words, i, punct);
-    if (FP.has(a) || /^e+h*$|^m+$|^e+m+$/.test(a)) { if (on('eh')) add(i, 1, 'eh'); continue; }
+    // "e" sola es conjunción delante de i-/hi- ("padres e hijos"); si no, es un "eh"
+    const conjE = a === 'e' && /^h?i/.test(b) && !/^hie/.test(b) && !/[,.;:?!…]$/.test(words[i].w);
+    if (!conjE && (FP.has(a) || /^e+h*$|^m+$|^e+m+$/.test(a))) { if (on('eh')) add(i, 1, 'eh'); continue; }
     if (a === 'osea' && on('osea')) { add(i, 1, 'osea'); continue; }
     if (a === 'o' && b === 'sea' && on('osea')) { add(i, 2, 'osea'); continue; }
     if (a === 'como' && b === 'que' && on('comoque')) {
@@ -108,7 +110,7 @@ export function cleanText(words, fillers, punct = true) {
   for (let i = 0; i < words.length; i++) {
     let w = words[i].w;
     if (drop.has(i)) {
-      if (/[.?!]$/.test(w)) { capNext = true; if (kept.length) kept[kept.length - 1] = kept[kept.length - 1].replace(/[,;:]?$/, '.'); }
+      if (/[.?!]$/.test(w)) { capNext = true; if (kept.length && !/[.?!…]$/.test(kept[kept.length - 1])) kept[kept.length - 1] = kept[kept.length - 1].replace(/[,;:]?$/, '.'); }
       else if (/,$/.test(w) && kept.length && /,$/.test(kept[kept.length - 1])) kept[kept.length - 1] = kept[kept.length - 1].slice(0, -1);
       continue;
     }

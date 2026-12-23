@@ -8,18 +8,25 @@ registerProcessor('coach-tap',Tap);`;
 
 // Remuestreo simple a 16 kHz (promedio por bloques: suficiente para voz).
 function makeResampler(inRate) {
-  const step = inRate / 16000; let carry = 0;
+  // promedio por tramos (filtro antialias sencillo) llevando la posición fraccionaria entre bloques, sin perder muestras
+  const step = inRate / 16000; let rest = new Float32Array(0), pos = 0;
   return (pcm) => {
-    const n = Math.floor((pcm.length - carry) / step); const out = new Float32Array(Math.max(0, n));
-    for (let i = 0; i < n; i++) { const a = carry + i * step, i0 = Math.floor(a), i1 = Math.min(pcm.length - 1, Math.floor(a + step)); let acc = 0, c = 0; for (let k = i0; k <= i1; k++) { acc += pcm[k]; c++; } out[i] = c ? acc / c : 0; }
-    carry = carry + n * step - pcm.length; if (carry < 0) carry = 0; return out;
+    const buf = new Float32Array(rest.length + pcm.length); buf.set(rest); buf.set(pcm, rest.length);
+    const out = [];
+    while (pos + step <= buf.length) {
+      const a = pos, b = pos + step, i0 = Math.floor(a), i1 = Math.ceil(b); let acc = 0, wsum = 0;
+      for (let k = i0; k < i1; k++) { const w = Math.min(k + 1, b) - Math.max(k, a); if (w > 0) { acc += buf[k] * w; wsum += w; } }
+      out.push(wsum ? acc / wsum : 0); pos = b;
+    }
+    const keep = Math.floor(pos); rest = buf.slice(keep); pos -= keep;
+    return Float32Array.from(out);
   };
 }
 
 export class Recorder {
   constructor({ onLive, live = true, filler = 'off' } = {}) { this.onLive = onLive; this.live = live; this.filler = filler; this.chunks = []; this.len = 0; this.ehCount = 0; }
   async start() {
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false, channelCount: 1 } });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' }));
     await this.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
