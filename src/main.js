@@ -34,6 +34,7 @@ function route() {
   const h = (location.hash || '#inicio').slice(1); const [r, arg] = h.split('/');
   if (r === 'sesion' && arg) return sessionView(arg);
   (ROUTES[r] || home)();
+  if (r === 'ajustes') showStorage();
   window.scrollTo(0, 0);
 }
 addEventListener('hashchange', route);
@@ -312,6 +313,7 @@ function settingsView() {
     <label class="lbl" for="qpaste">Pega aquí la respuesta de Claude</label><textarea id="qpaste" class="inp" rows="4"></textarea><button class="btn" data-act="saveq">Guardar preguntas</button>
     <p class="hint">${(S.questions || []).length} preguntas y ${(S.topics || []).length} temas guardados.</p></section>
   <section class="card"><h3>Meta diaria</h3><input type="range" id="goal" min="5" max="30" step="5" value="${S.minutesGoal}"><p class="hint" id="goalv">${S.minutesGoal} minutos al día</p></section>
+  <section class="card"><h3>Espacio de los modelos</h3><p class="hint" id="stg">Calculando…</p><p class="hint">Los motores se guardan en tu equipo para funcionar sin internet. Si borras su espacio, se vuelven a bajar la próxima vez que los uses. Tus tomas no se tocan.</p><button class="btn ghost" data-act="freemodels">Liberar el espacio de los modelos</button></section>
   <section class="card"><h3>Tus datos</h3><div class="row2"><button class="btn" data-act="export">Guardar copia</button><button class="btn" data-act="import">Cargar copia</button></div><input type="file" id="impf" accept=".json,application/json" hidden><button class="btn ghost" data-act="wipe">Borrar todo</button></section>
   <p class="foot">Coach de oratoria · Hecho con herramientas libres: Vosk, Parakeet (NVIDIA), pitchy, ONNX Runtime.</p>
   ${nav('ajustes')}`;
@@ -335,11 +337,29 @@ async function runLab(engine) {
     const secs = (performance.now() - t0) / 1000;
     $('#lb-' + engine).innerHTML = `<b>${secs.toFixed(1)} s</b> para ${Math.round(pcm.length / 16000)} s de audio · ${r.words.length} palabras<br><span class="hint">${esc(r.words.map((w) => w.w).join(' '))}</span>`;
     void s;
-  } catch (err) { $('#lb-' + engine).textContent = 'Falló: ' + (err && err.message ? err.message : err); }
+  } catch (err) { $('#lb-' + engine).textContent = 'Falló: ' + errText(err); }
+}
+function errText(err) {
+  const m = String(err && err.message ? err.message : err);
+  if (/quota|space|espacio|QuotaExceeded/i.test(m)) return 'Este navegador no tiene espacio para guardar el modelo. En Ajustes, "Espacio de los modelos", puedes liberar el de los otros motores y volver a intentarlo.';
+  if (/fetch|network|Failed to load/i.test(m)) return 'No se pudo bajar el modelo. Revisa tu conexión y vuelve a intentarlo.';
+  return m;
+}
+async function freeModels() {
+  try { for (const k of await caches.keys()) if (!k.startsWith('shell-')) await caches.delete(k); } catch (e) { void e; }
+  try { const root = await navigator.storage.getDirectory(); for await (const name of root.keys()) await root.removeEntry(name, { recursive: true }); } catch (e) { void e; }
+  await new Promise((res) => { const r = indexedDB.deleteDatabase('parakeet-cache-db'); r.onsuccess = r.onerror = r.onblocked = () => res(); });
+  localStorage.removeItem('pk-ok');
+}
+async function showStorage() {
+  const el = $('#stg'); if (!el || !navigator.storage || !navigator.storage.estimate) return;
+  const { usage = 0, quota = 0 } = await navigator.storage.estimate();
+  el.textContent = `Usado: ${(usage / 1e9).toFixed(2)} GB de ${(quota / 1e9).toFixed(1)} GB disponibles en este navegador.`;
 }
 async function runLLM() {
   const out = $('#llmout'); const s = lastLibre(); if (!s) { out.textContent = 'Necesito una toma con transcripción.'; return; }
   out.innerHTML = '<p>Cargando el modelo (1 GB la primera vez)…</p>';
+  try { await navigator.storage.persist(); } catch (e) { void e; }
   try {
     const { Wllama } = await import('@wllama/wllama');
     const w = new Wllama({ default: new URL('wllama/wllama.wasm', location.href).href });
@@ -347,7 +367,7 @@ async function runLLM() {
     out.innerHTML = '<p>Escribiendo la corrección…</p>'; const t0 = performance.now();
     const r = await w.createChatCompletion({ messages: [{ role: 'user', content: correctionPrompt(s.analysis, s.scores) }], max_tokens: 350, temperature: 0.3 });
     out.innerHTML = `<p class="hint">${((performance.now() - t0) / 1000).toFixed(0)} s</p><p class="clean">${esc(r.choices[0].message.content)}</p>`;
-  } catch (err) { out.textContent = 'No se pudo: ' + (err && err.message ? err.message : err); }
+  } catch (err) { out.textContent = 'No se pudo: ' + errText(err); }
 }
 
 // ---------- analizar un archivo ----------
@@ -380,6 +400,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'saveq') { const list = parseList($('#qpaste').value); if (!list.length) { toast('No encontré preguntas en lo que pegaste.'); return; } const isQ = list.filter((l) => /\?$/.test(l)).length >= list.length / 2; if (isQ) S.questions = [...new Set([...(S.questions || []), ...list])]; else S.topics = [...new Set([...(S.topics || []), ...list])]; store.saveSettings(S); toast(`Guardé ${list.length} ${isQ ? 'preguntas' : 'temas'}.`); settingsView(); return; }
   if (a === 'export') { const data = await store.exportAll(); const b = new Blob([data], { type: 'application/json' }); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = `coach-copia-${new Date().toISOString().slice(0, 10)}.json`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); return; }
   if (a === 'import') { $('#impf').click(); return; }
+  if (a === 'freemodels') { if (await confirmView('¿Liberar el espacio?', 'Se borran los motores guardados. Se vuelven a bajar cuando los uses.', 'Liberar', 'Cancelar')) { await freeModels(); route(); } return; }
   if (a === 'wipe') { if (await confirmView('¿Borrar todo?', 'Se borran todas tus tomas, audios y ajustes de este equipo.', 'Borrar todo', 'Cancelar')) { for (const s of sessions) await store.deleteSession(s.id); localStorage.removeItem('coach-settings'); S = store.settings(); await refresh(); location.hash = '#inicio'; route(); } return; }
 });
 document.addEventListener('change', async (ev) => {
