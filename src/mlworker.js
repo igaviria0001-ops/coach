@@ -14,16 +14,19 @@ function setup(b) {
   env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, hc - 1)) : 1;
 }
 
+const FILES = { whisper: ['Xenova/whisper-small', ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
+// ¿Ya está guardado en el equipo? Así nunca se muestra "descargando" cuando solo se está leyendo del disco.
+async function cached(kind) {
+  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [name, files] = FILES[kind]; for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`))) return false; return true; } catch (e) { return false; }
+}
 async function load(kind, id) {
   if (models[kind]) return models[kind];
-  const seen = {}; const t0 = Date.now(); let fresh = false;
+  const seen = {}; const fresh = !(await cached(kind));
   const progress_callback = (p) => {
-    if (p.status !== 'progress' || !p.total) return;
-    // si el archivo ya está guardado, el primer aviso llega completo: no es una descarga
-    if (!seen[p.file] && p.loaded < p.total) fresh = true;
+    if (!fresh || p.status !== 'progress' || !p.total) return;
     seen[p.file] = [p.loaded, p.total];
     const tot = Object.values(seen).reduce((a, x) => a + x[1], 0), got = Object.values(seen).reduce((a, x) => a + x[0], 0);
-    if (fresh && tot > 5e6 && Date.now() - t0 > 400) postMessage({ id, type: 'download', kind, pct: Math.min(99, Math.round((got / tot) * 100)) });
+    if (tot > 5e6) postMessage({ id, type: 'download', kind, pct: Math.min(99, Math.round((got / tot) * 100)) });
   };
   const opts = kind === 'whisper'
     ? { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback }
