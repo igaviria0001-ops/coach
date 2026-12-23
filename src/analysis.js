@@ -73,9 +73,13 @@ export function analyze(pcm, words = null, opts = {}) {
     const w = words.find((x) => x.start < s.end - 0.05 && x.end > s.start + 0.1);
     const already = fil.find((f) => f.id === 'eh' && f.t < s.end && f.end > s.start);
     if (already) continue;
-    if (!w || ['eh', 'em', 'mm', 'mmm', 'ehm'].includes(norm(w.w))) {
+    // Vosk escribe un "eh" largo como "es", "el", "en" o "e": si el sonido sostenido cubre casi toda esa palabra corta, es un relleno
+    const wi = w ? words.indexOf(w) : -1;
+    const masked = w && ['e', 'es', 'el', 'en', 'ah', 'a'].includes(norm(w.w)) && s.end - s.start >= 0.3 &&
+      Math.min(s.end, w.end) - Math.max(s.start, w.start) >= 0.6 * (w.end - w.start) && !fil.some((f) => wi >= f.i && wi < f.i + f.n);
+    if (!w || masked || ['eh', 'em', 'mm', 'mmm', 'ehm'].includes(norm(w.w))) {
       if (fillerConfig.enabled && fillerConfig.enabled.eh === false) continue;
-      acoustic.push({ i: -1, n: 0, id: 'eh', label: 'eh/mmm', kind: 'relleno', t: s.start, end: s.end, byEar: true });
+      acoustic.push({ i: masked ? wi : -1, n: masked ? 1 : 0, id: 'eh', label: 'eh/mmm', kind: 'relleno', t: s.start, end: s.end, byEar: true });
     } else acoustic.push({ i: words.indexOf(w), n: 0, id: 'stretch', label: `estirada en "${w.w.replace(/[^\p{L}]/gu, '')}"`, kind: 'estirada', t: s.start, end: s.end });
   }
   const allFillers = [...fil, ...acoustic].sort((a, b) => a.t - b.t);
@@ -141,7 +145,7 @@ export function analyze(pcm, words = null, opts = {}) {
     sentences: sentInfo.map((s) => ({ ...s, sdSt: +s.sdSt.toFixed(2), fin: s.fin == null ? null : +s.fin.toFixed(1), drop: s.drop == null ? null : +s.drop.toFixed(1) })),
     finals: { statements: statements.length, rising: statements.filter((s) => s.fin > 1.5).length, falling: statements.filter((s) => s.fin < -1).length },
     contour: F.filter((_, i) => i % 5 === 0).map((f) => [+(f.t).toFixed(2), f.hz ? +st(f.hz).toFixed(1) : null, +f.db.toFixed(0)]),
-    clean: words.length ? cleanText(words, fil, punct) : '',
+    clean: words.length ? cleanText(words, [...fil, ...acoustic.filter((f) => f.n > 0)], punct) : '',
   };
   return result;
 }

@@ -59,7 +59,7 @@ function home() {
   <section class="main-actions">
     <button class="big primary" data-go="ex:libre">Hablar libre<span>Un tema al azar o el tuyo. Recibes tu informe completo.</span></button>
     <div class="row2">
-      <button class="big" data-go="ex:${sugId}">${last ? 'Ejercicio para ti' : 'Un minuto sin muletillas'}<span>${esc(EXERCISES[sugId].name)}</span></button>
+      <button class="big" data-go="ex:${sugId}">${last ? 'Ejercicio para ti' : 'Empieza por aquí'}<span>${esc(EXERCISES[sugId].name)}</span></button>
       <button class="big" data-act="file">Analizar un audio<span>Un video o audio que ya grabaste</span></button>
     </div>
     <input type="file" id="file" accept="audio/*,video/*" hidden>

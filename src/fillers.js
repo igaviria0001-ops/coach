@@ -6,7 +6,7 @@ export const norm = (x) => (x || '').toLowerCase().normalize('NFD').replace(/[\u
 // Palabras de función: una pausa justo después de ellas cae a mitad de frase.
 export const FUNCTION_WORDS = new Set(('el la los las un una unos unas lo al del de a en con por para sin sobre entre hasta desde hacia ' +
   'que y e o u ni pero sino mas como cuando donde si porque pues aunque mientras mi mis tu tus su sus nuestro nuestra nuestros nuestras ' +
-  'se me te nos le les muy mas menos tan este esta estos estas ese esa esos esas aquel aquella cada todo toda todos todas otro otra ' +
+  'se me te nos le les muy mas menos tan este esta estos estas ese esa esos esas aquel aquella cada otro otra ' +
   'es son era fue ser estar esta estan voy vas va vamos van hay ha he han había tengo tiene tienen puedo puede quiero quiere hacer').split(/\s+/));
 
 const FP = new Set(['eh', 'ehh', 'ehhh', 'em', 'emm', 'ehm', 'mm', 'mmm', 'mmmm', 'hm', 'hmm', 'ah', 'aa', 'aah', 'eeh', 'eee', 'mhm']);
