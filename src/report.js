@@ -14,8 +14,8 @@ function ring(v, size = 128) {
 }
 
 // Radar de las áreas (SVG). Cada punta se puede tocar para filtrar los hallazgos de esa área.
-function radar(D, base) {
-  const dims = DIMS.filter((d) => D[d.id] != null); const n = dims.length; if (n < 3) return '';
+function radar(D, base, hide = []) {
+  const dims = DIMS.filter((d) => D[d.id] != null && !hide.includes(d.id)); const n = dims.length; if (n < 3) return '';
   const S = 300, cx = S / 2, cy = S / 2 + 4, R = 102;
   const pt = (k, v) => { const ang = -Math.PI / 2 + (k * 2 * Math.PI) / n; return [cx + Math.cos(ang) * R * v / 100, cy + Math.sin(ang) * R * v / 100]; };
   const poly = (vals) => vals.map((v, k) => pt(k, v).map((x) => x.toFixed(1)).join(',')).join(' ');
@@ -74,7 +74,7 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '' }) {
   <section class="card ctx"><div class="ctx-row"><label class="lbl" for="rtype">Tipo de discurso</label><select id="rtype" class="inp">${types}</select></div>
     <div class="ctx-row"><label class="lbl" for="rtopic">Tema</label><input id="rtopic" class="inp" value="${esc(ctx.topic || '')}" placeholder="Escríbelo para medir si te mantuviste en él" maxlength="140"></div>
     <p class="hint">Cambiarlos recalcula el informe al instante: lo que se espera de ${esc(T.as)} no es lo mismo que de otro discurso.</p></section>
-  <section class="report-top">${ring(D.general)}<div class="radar-wrap">${radar(D, base)}</div></section>
+  <section class="report-top">${ring(D.general)}<div class="radar-wrap">${radar(D, base, T.wantsAudience ? [] : ['publico'])}</div></section>
   ${base ? '<p class="hint center">La línea punteada es tu punto de partida (tus primeras tomas).</p>' : ''}
   <section class="card sum">
     <h3>Lo que más te conviene trabajar</h3>
@@ -127,7 +127,7 @@ function connHTML(L) {
 function sentHTML(L) {
   const ls = L.sentences.lens; if (ls.length < 2) return '';
   const max = Math.max(...ls.map((x) => x.len), 12);
-  return `<section class="card"><h3>Tus frases</h3><div class="vbars">${ls.map((x) => `<button class="vb ${x.len > 32 ? 'long' : x.len < 4 ? 'short' : ''}" style="height:${Math.max(6, (x.len / max) * 100)}%" data-play="${x.t0},${x.t1}" title="${x.len} palabras"></button>`).join('')}</div>
+  return `<section class="card"><h3>Tus frases</h3><div class="vbars">${ls.map((x) => `<button class="vb ${x.len > 32 ? 'long' : x.len < 4 ? 'short' : ''}" style="height:${Math.max(6, (x.len / max) * 100)}%" data-play="${x.t0},${x.t1}" title="${x.len} ${x.len === 1 ? 'palabra' : 'palabras'}"></button>`).join('')}</div>
     <p class="hint">Cada barra es una frase (cortada en el punto o en una pausa larga): ${ls.length} frases, ${L.sentences.avg} palabras en promedio. En rojo, las de más de 32 palabras. Toca una para escucharla.</p></section>`;
 }
 
