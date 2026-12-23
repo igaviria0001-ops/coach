@@ -204,7 +204,7 @@ export function analyzeLanguage(a, ctx = {}) {
     const units = U.map((u, k) => ({ from: u.from, to: u.to, t0: u.t0, t1: u.t1, text: u.text, n: nWordsU(u), topic: sem.topicV ? +cos(u.v, sem.topicV).toFixed(2) : null, central: U.length >= 3 ? +centralOf(k).toFixed(2) : 1, prev: k ? +cos(u.v, U[k - 1].v).toFixed(2) : null }));
     const topicSim = sem.topicV && sem.allV ? +cos(sem.allV, sem.topicV).toFixed(2) : null;
     // un tramo se aleja si no tiene que ver con el tema NI con el resto de lo que dijiste
-    const off = units.filter((u) => u.n >= 6 && (u.topic != null ? u.topic < 0.12 && u.central < 0.45 : U.length >= 4 && u.central < 0.18));
+    const off = units.filter((u) => u.n >= 6 && (u.topic != null ? u.topic < 0.12 && u.central < 0.25 : U.length >= 4 && u.central < 0.15));
     // salto: no se parece a lo anterior, no lo conecta nada y tampoco al tema central
     const jumpsS = []; const forced = [];
     for (let k = 1; k < units.length; k++) {

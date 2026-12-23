@@ -13,7 +13,9 @@ const cases = [
   ['perse', 'La perseverancia', 'Buenos días a todos. Hoy quiero hablarles de la perseverancia. Muchas veces comenzamos algo con entusiasmo, pero cuando aparecen las dificultades pensamos en rendirnos. Es en esos momentos cuando debemos recordar por qué empezamos. Por ejemplo, cuando aprendí a nadar me hundía todo el tiempo, pero seguí yendo cada semana. Perseverar es seguir adelante a pesar de los obstáculos.'],
 ];
 (async () => {
-  await loadFreq(); const t0 = performance.now();
+  await loadFreq();
+  try { const c = await caches.open('transformers-cache'); const ks = await c.keys(); log('caché: ' + ks.length + ' archivos: ' + ks.map((k) => k.url.split('/').slice(-3).join('/')).join(', ')); const u = 'https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_quantized.onnx'; log('match: ' + !!(await c.match(u)) + ' ignoreVary: ' + !!(await c.match(u, { ignoreVary: true }))); } catch (e) { log('caché error ' + e.message); }
+  const t0 = performance.now();
   for (const [name, topic, text] of cases) {
     const a = mk(text); const sem = await semAnalyze(a, topic, (m) => { out.textContent = m + '\n'; });
     const R = fullReport(a, { type: 'general', topic, mode: 'improvisado', sem });

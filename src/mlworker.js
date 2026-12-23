@@ -17,7 +17,7 @@ function setup(b) {
 const FILES = { whisper: ['Xenova/whisper-small', ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
 // ¿Ya está guardado en el equipo? Así nunca se muestra "descargando" cuando solo se está leyendo del disco.
 async function cached(kind) {
-  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [name, files] = FILES[kind]; for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`))) return false; return true; } catch (e) { return false; }
+  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [name, files] = FILES[kind]; for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`, { ignoreVary: true, ignoreSearch: true }))) return false; return true; } catch (e) { return false; }
 }
 async function load(kind, id) {
   if (models[kind]) return models[kind];
