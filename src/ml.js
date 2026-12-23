@@ -38,3 +38,10 @@ export async function embedTexts(texts) {
   const r = await call({ cmd: 'embed', texts }); return r.vectors;
 }
 export const workerOk = () => typeof Worker !== 'undefined';
+// Liberar la memoria: cerrar el trabajador entero (la memoria de WebAssembly solo se devuelve así).
+// En el celular se hace después de cada modelo, para no tener los dos cargados a la vez.
+export function release() {
+  if (W) { try { W.terminate(); } catch (e) { void e; } W = null; }
+  for (const [, p] of pend) p.rej(new Error('cancelado')); pend.clear();
+  for (const k in loaded) loaded[k] = null;
+}

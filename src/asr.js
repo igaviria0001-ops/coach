@@ -5,7 +5,7 @@
 //  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación y con los "eh". Mejor en computador.
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
-import { preload, asrChunk, onDownload, workerOk } from './ml.js';
+import { preload, asrChunk, onDownload, workerOk, release } from './ml.js';
 
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
@@ -176,8 +176,9 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
       await preload('whisper'); onDownload(null);
       onStatus && onStatus('Escuchando lo que dijiste…');
       const words = await whisperWorker(pcm16k, onProgress);
+      if (isPhone()) release(); // en el celular se libera Whisper antes del analizador de sentido
       return { words, engine, punct: true, ms: performance.now() - t0 };
-    } catch (e) { console.warn('Trabajador de Whisper falló; sigo sin él', e); onDownload(null); }
+    } catch (e) { console.warn('Trabajador de Whisper falló', e); onDownload(null); release(); if (isPhone()) throw e; }
   }
   if (engine === 'whisper') {
     const m = await loadWhisper(onStatus); onStatus && onStatus('Escuchando lo que dijiste…');

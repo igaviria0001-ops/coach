@@ -1,13 +1,14 @@
 // Coherencia por sentido: un modelo pequeño de frases (MiniLM multilingüe, unos 120 MB, se baja una vez)
 // convierte cada idea en un vector; así se mide si hablas del tema aunque uses otras palabras.
-import { embedTexts, preload, onDownload } from './ml.js';
+import { embedTexts, preload, onDownload, release } from './ml.js';
+const phone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 export const SEM_MODEL = 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
 export const semCached = () => localStorage.getItem('sem-ok') === '1';
-export const semWarmup = () => { if (semCached()) preload('sem').catch(() => {}); };
+export const semWarmup = () => { if (semCached() && !phone()) preload('sem').catch(() => {}); };
 
 export async function embed(texts, onStatus) {
   onDownload((pct) => onStatus && onStatus(`Descargando el analizador de sentido (solo esta vez): ${pct} %`));
-  try { const V = await embedTexts(texts); return V.map((v) => v.map((x) => Math.round(x * 1e4) / 1e4)); } finally { onDownload(null); }
+  try { const V = await embedTexts(texts); return V.map((v) => v.map((x) => Math.round(x * 1e4) / 1e4)); } finally { onDownload(null); if (phone()) release(); }
 }
 export const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 

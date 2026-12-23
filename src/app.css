@@ -253,3 +253,6 @@ details.retx summary{cursor:pointer;color:var(--mute);font-size:.92rem}details.r
 @media (prefers-reduced-motion:reduce){*,body::before{animation:none!important;transition:none!important}}
 .badges .inst{min-height:34px;padding:6px 12px;border-radius:999px;background:var(--grad);color:#05060b;border:none;font:650 13px Grotesk,sans-serif}.badges .inst .ico{width:16px;height:16px}
 #topic{resize:none;line-height:1.35}
+/* En el celular: menos capas pesadas de la tarjeta gráfica, para dejar memoria a los modelos */
+@media (max-width:760px),(pointer:coarse){.card,.glass{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(14,16,28,.86)}body::before{animation:none}.mic .orb-s{animation:none}}
+body.working::before{animation:none}

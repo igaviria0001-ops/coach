@@ -60,6 +60,7 @@ function nav(active) {
   return `<nav class="tabs">${[['inicio', 'Inicio', 'home'], ['ejercicios', 'Entrenar', 'train'], ['progreso', 'Progreso', 'chart'], ['ajustes', 'Ajustes', 'gear']].map(([k, l, ic]) => `<a href="#${k}" class="${active === k ? 'on' : ''}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>`;
 }
 function route() {
+  document.body.classList.remove('working');
   if (current && current.busy) return;
   if (current && current.rep) { current.rep.stop(); current = null; }
   const h = (location.hash || '#inicio').slice(1); const [r, arg] = h.split('/');
@@ -98,6 +99,7 @@ function home() {
     <div class="badges">${installBtn()}<span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
   ${last ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${avg.general >= 80 ? 'Vas muy bien' : avg.general >= 65 ? 'Vas mejorando' : 'Estás construyendo tu base'}</h2><p class="sub">Promedio de tus últimas ${Math.min(5, L.length)} tomas.</p><div class="minis">${minis}</div></div></section>`
     : `<section class="card"><h2>Tu entrenador de voz, en tu teléfono</h2><p class="sub">Grabas, la app escucha cómo hablas (muletillas, ritmo, tono, vocabulario, coherencia) y te dice qué mejorar con los momentos exactos para escucharlo. Todo queda en tu equipo.</p></section>`}
+  ${store.pendingMeta() ? `<section class="card warn"><h3>${icon('wave')} Tu última toma quedó guardada</h3><p class="hint">El análisis se interrumpió antes de terminar, pero tu grabación está a salvo.</p><div class="row2"><button class="btn primary" data-act="resume">Analizarla ahora</button><button class="btn ghost" data-act="dropPending">Descartarla</button></div></section>` : ''}
   <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span class="t">Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
   <section class="card"><p class="kicker">Entrenamiento de hoy</p><button class="today" data-go="ex:${plan.ex}" style="background:none;border:none;padding:0;color:inherit"><span class="ic">${icon(CAT_ICON[(CATEGORIES.find((c) => c.ids.includes(plan.ex)) || {}).id] || 'train')}</span><span><b>${esc(pe.name)}</b><span class="t">${esc(pe.trains)} · ${pe.min} min</span></span><p class="why">${esc(plan.why)}</p></button></section>
   <section class="quick"><button class="qa" data-act="surprise">${icon('shuffle')}<b>Sorpresa</b><span>Un entrenamiento al azar que no hayas hecho hace poco</span></button><button class="qa" data-act="file">${icon('upload')}<b>Analizar un audio</b><span>Un video o audio que ya grabaste</span></button></section>
@@ -212,6 +214,7 @@ async function stopTake() {
 const STAGES = [['asr', 'Escuchando lo que dijiste'], ['voz', 'Midiendo ritmo, pausas y tono'], ['sem', 'Entendiendo el sentido y la coherencia'], ['rep', 'Armando tu informe']];
 const W8 = { asr: [0, 78], voz: [78, 84], sem: [84, 97], rep: [97, 100] };
 function busyView(title, msg, skip = []) {
+  document.body.classList.add('working');
   app.innerHTML = `<section class="busy"><div class="scan"><i></i><i></i><i></i><b id="busypct">0%</b></div><h2>${esc(title)}</h2><p id="busymsg">${esc(msg || '')}</p><div class="bar-p"><i id="busyp"></i></div>
   <ul class="stages">${STAGES.map(([k, l]) => `<li data-st="${k}" class="${skip.includes(k) ? 'skip' : ''}">${l}</li>`).join('')}</ul></section>`;
 }
@@ -256,6 +259,7 @@ async function deepen(a, ctx) {
 }
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;
+  if (!current.resumed) { try { await store.savePending({ id, opts: current.opts, built }, results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma pendiente', err); } }
   for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take, null, results.length > 1 ? `Analizando la toma ${results.indexOf(r) + 1} de ${results.length}` : 'Analizando tu voz'));
   const seconds = results.reduce((x, r) => x + r.pcm.length / 16000, 0);
   const sid = uid();
@@ -263,14 +267,14 @@ async function processAll() {
     const r = results[0]; const ctx = { type: current.opts.type || 'general', topic: current.opts.topic || '', mode: current.opts.mode || 'improvisado' };
     const { sem, fin } = await deepen(r.a, ctx);
     const s = { id: sid, date: Date.now(), kind: 'libre', topic: ctx.topic, ctx, sem, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
-    await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
+    await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
   }
   const ex = e.evaluate(results, built);
   const main = results[results.length - 1];
   const ctxE = { type: built.ctxType || 'general', topic: built.topic || '', mode: exMode(id) };
   const { sem, fin } = await deepen(main.a, ctxE);
   const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, sem, analysis: main.a, scores: fin.scores, feedback: fin.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
-  await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); await refresh();
+  await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); await store.clearPending(); await refresh();
   const prev = sessions.filter((x) => x.kind === id && x.ex && x.id !== sid).map((x) => x.ex.score);
   current = null;
   app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><p class="kicker">${esc(e.trains)}</p><h1>${esc(e.name)}</h1></header>
@@ -308,6 +312,7 @@ function confirmView(title, msg, yes, no) {
 
 // ---------- informe de una toma ----------
 async function sessionView(id) {
+  document.body.classList.remove('working');
   const s = sessions.find((x) => x.id === id) || await store.getSession(id);
   if (!s) { location.hash = '#inicio'; return; }
   await freqReady;
@@ -345,6 +350,17 @@ function historyPattern(exclude) {
   const cnt = {}; for (const s of L) { const f = s.feedback; if (!f) continue; [f.worst, ...(f.others || [])].filter(Boolean).forEach((x) => { const k = (x.text || '').split('.')[0].replace(/\d+(,\d+)?/g, 'N').slice(0, 60); cnt[k] = (cnt[k] || 0) + 1; }); }
   return Object.entries(cnt).filter(([, n]) => n >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, n]) => `${k} (${n} de ${L.length})`);
 }
+// Retomar una toma que quedó guardada sin analizar (por ejemplo, si el navegador se cerró)
+async function resumePending() {
+  const m = store.pendingMeta(); if (!m) return;
+  const blobs = await store.pendingBlobs(m.n); if (blobs.some((b) => !b)) { await store.clearPending(); toast('No encontré la grabación.'); home(); return; }
+  const e = EXERCISES[m.id];
+  if (m.id === 'archivo' || !e) { current = { busy: true }; const pcm = await decodeFile(new File([blobs[0]], 'toma.wav')); try { const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx); await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: m.name || 'Audio', ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 }); await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); } return; }
+  const results = []; for (let i = 0; i < blobs.length; i++) results.push({ pcm: await decodeFile(new File([blobs[i]], 'toma.wav')), take: m.built.takes[i] });
+  current = { id: m.id, e, built: m.built, i: results.length, results, opts: m.opts || {}, resumed: true };
+  try { await processAll(); } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); }
+}
+
 // ---------- progreso ----------
 function progressView() {
   const L = sessions.filter((s) => s.scores && (s.kind === 'libre' || s.kind === 'archivo'));
@@ -456,9 +472,9 @@ async function runLLM() {
 async function analyzeFile(file) {
   current = { busy: true }; busyView('Abriendo el archivo', file.name); 
   try {
-    const pcm = await decodeFile(file); const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx);
+    const pcm = await decodeFile(file); try { await store.savePending({ id: 'archivo', name: file.name }, [wavBlob(pcm)]); } catch (e) { void e; } const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx);
     await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 });
-    await store.saveAudio(sid, wavBlob(pcm)); await refresh(); current = null; location.hash = '#sesion/' + sid;
+    await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid;
   } catch (err) { console.error(err); current = null; toast('No pude abrir ese archivo.'); route(); }
 }
 
@@ -475,6 +491,8 @@ document.addEventListener('click', async (ev) => {
   if (a === 'begin') { if (current.id === 'libre') { const t = ($('#topic') || {}).value.trim(); current.opts.topic = t || current.opts.topic; current.built = current.e.build({ topic: current.opts.topic }); S.lastType = current.opts.type; S.lastMode = current.opts.mode; store.saveSettings(S); } takeView(); return; }
   if (a === 'dice') { const b = act; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); const kind = { debate: 'opinion', exposicion: 'explicar', historia: 'historia', venta: 'venta', entrevista: 'pregunta' }[current.opts.type] || 'libre'; current.opts.topic = freshTopic(kind); $('#topic').value = current.opts.topic; return; }
   if (a === 'install') { doInstall(); return; }
+  if (a === 'resume') { resumePending(); return; }
+  if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
   if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); current = null; return; }

@@ -11,7 +11,8 @@ function setup(b) {
   env.allowLocalModels = false;
   env.backends.onnx.wasm.wasmPaths = new URL('ort-tf/', base).href;
   // varios hilos solo si la página está aislada (el service worker pone COOP/COEP); si no, uno
-  env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, hc - 1)) : 1;
+  const phone = /Android|iPhone|iPad|Mobile/i.test(self.navigator ? navigator.userAgent : '');
+  env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(phone ? 2 : 4, hc - 1)) : 1;
 }
 
 const FILES = { whisper: ['Xenova/whisper-small', ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };

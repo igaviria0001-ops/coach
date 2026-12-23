@@ -15,9 +15,14 @@ export async function saveAudio(id, blob) {
   await tx('audio', 'readwrite', (st) => st.put(blob, id));
   // solo guardo el audio de las últimas 30 tomas, para no llenar el teléfono
   const keys = await tx('audio', 'readonly', (st) => st.getAllKeys());
-  if (keys && keys.length > 30) { const ss = await listSessions(); const keep = new Set(ss.slice(-30).map((s) => s.id)); for (const k of keys) if (!keep.has(k)) await tx('audio', 'readwrite', (st) => st.delete(k)); }
+  if (keys && keys.length > 30) { const ss = await listSessions(); const keep = new Set(ss.slice(-30).map((s) => s.id)); for (const k of keys) if (!keep.has(k) && !String(k).startsWith('pending')) await tx('audio', 'readwrite', (st) => st.delete(k)); }
 }
 export const getAudio = (id) => tx('audio', 'readonly', (st) => st.get(id));
+// Toma pendiente: se guarda antes de analizar, así nunca se pierde aunque el navegador se cierre
+export async function savePending(meta, blobs) { for (let i = 0; i < blobs.length; i++) await tx('audio', 'readwrite', (st) => st.put(blobs[i], 'pending-' + i)); try { localStorage.setItem('coach-pending', JSON.stringify({ ...meta, n: blobs.length, date: Date.now() })); } catch (e) { void e; } }
+export function pendingMeta() { try { return JSON.parse(localStorage.getItem('coach-pending') || 'null'); } catch (e) { return null; } }
+export async function pendingBlobs(n) { const out = []; for (let i = 0; i < n; i++) out.push(await getAudio('pending-' + i)); return out; }
+export async function clearPending() { const m = pendingMeta(); localStorage.removeItem('coach-pending'); for (let i = 0; i < ((m && m.n) || 6); i++) await tx('audio', 'readwrite', (st) => st.delete('pending-' + i)); }
 
 const DEF = { engine: 'auto', liveFiller: 'off', fillers: {}, custom: [], minutesGoal: 10, name: '', askedPk: false, askedWh: false };
 export function settings() { try { return { ...DEF, ...JSON.parse(localStorage.getItem('coach-settings') || '{}') }; } catch { return { ...DEF }; } }
