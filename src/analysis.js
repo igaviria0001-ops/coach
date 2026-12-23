@@ -92,7 +92,7 @@ export function analyze(pcm, words = null, opts = {}) {
     if (idx >= 0) gapAfter[idx] = Math.max(gapAfter[idx], len);
   }
   if (!punct && !(fillerConfig.enabled && fillerConfig.enabled.eh === false)) {
-    const SHORT = new Set(['e', 'es', 'el', 'en', 'a', 'ah', 'eh', 'em', 'y', 'un', 'mm']);
+    const SHORT = new Set(['e', 'es', 'el', 'en', 'a', 'ah', 'eh', 'em', 'y', 'un', 'mm']), LONE = new Set(['e', 'es', 'el', 'en', 'eh', 'em', 'ah', 'mm']);
     const used = new Set(); for (const f of fil) if (f.kind !== 'repeticion') for (let k = 0; k < f.n; k++) used.add(f.i + k);
     for (let i = 0; i < words.length; i++) {
       if (!SHORT.has(norm(words[i].w)) || used.has(i)) continue;
@@ -103,7 +103,7 @@ export function analyze(pcm, words = null, opts = {}) {
         const after = j + 1 < words.length ? Math.max(words[j + 1].start - words[j].end, gapAfter[j]) : 1;
         const runDur = words[j].end - words[i].start, n = j - i + 1;
         const overlap = sus.some((x) => x.start < words[j].end && x.end > words[i].start);
-        if (after >= 0.15 && ((n >= 2 && runDur >= 0.3) || runDur >= 0.28 || overlap)) hit = j;
+        if (after >= 0.15 && ((n >= 2 && runDur >= 0.3) || runDur >= 0.28 || overlap || (n === 1 && before >= 0.25 && after >= 0.25 && LONE.has(norm(words[j].w))))) hit = j;
       }
       if (hit < 0) { i = maxJ; continue; }
       const t0 = words[i].start, t1 = words[hit].end;
