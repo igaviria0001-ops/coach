@@ -3,7 +3,8 @@ import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
 import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize } from './asr.js';
-import { onMem, resetPeak } from './ml.js';
+import * as ML from './ml.js';
+const { onMem } = ML;
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { pick } from './content.js';
@@ -25,8 +26,8 @@ let S = store.settings();
 if (!S.v2) { S.engine = 'auto'; S.askedWh = false; S.v2 = true; store.saveSettings(S); }
 let sessions = [];
 // Diagnóstico (solo para pruebas): ?diag=1 muestra la memoria de los modelos; ?phone=1 simula un celular; ?wh=base usa el Whisper liviano
-{ const q = new URLSearchParams(location.search); for (const [k, ls] of [['diag', 'diag'], ['phone', 'force-phone']]) if (q.has(k)) { if (q.get(k) === '1') localStorage.setItem(ls, '1'); else localStorage.removeItem(ls); } if (q.has('wh')) localStorage.setItem('wh-size', q.get('wh') === 'base' ? 'base' : 'small'); applyMlCfg(); }
-if (localStorage.getItem('diag') === '1') { onMem((now, peak) => { let d = document.getElementById('diag'); if (!d) { d = document.createElement('div'); d.id = 'diag'; d.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;background:#000c;color:#0f0;font:12px monospace;padding:4px 6px;border-radius:6px'; document.body.appendChild(d); } d.textContent = `wasm ${Math.round(now / 1048576)} MB · pico ${Math.round(peak / 1048576)} MB · ${whSize()} · ${isPhone() ? 'cel' : 'pc'}`; localStorage.setItem('diag-peak', String(Math.round(peak / 1048576))); }); }
+{ const q = new URLSearchParams(location.search); for (const [k, ls] of [['diag', 'diag'], ['phone', 'force-phone']]) if (q.has(k)) { if (q.get(k) === '1') localStorage.setItem(ls, '1'); else localStorage.removeItem(ls); } if (q.has('wh')) localStorage.setItem('wh-size', q.get('wh') === 'base' ? 'base' : 'small'); if (q.has('opt')) { if (q.get('opt')) localStorage.setItem('ml-opt', q.get('opt')); else localStorage.removeItem('ml-opt'); } if (q.has('noprepack')) { if (q.get('noprepack') === '1') localStorage.setItem('ml-noprepack', '1'); else localStorage.removeItem('ml-noprepack'); } applyMlCfg(); }
+if (localStorage.getItem('diag') === '1') { onMem((now, peak) => { let d = document.getElementById('diag'); if (!d) { d = document.createElement('div'); d.id = 'diag'; d.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;background:#000c;color:#0f0;font:12px monospace;padding:4px 6px;border-radius:6px'; document.body.appendChild(d); } d.textContent = `wasm ${Math.round(now / 1048576)} MB · pico ${Math.round(peak / 1048576)} MB · carga ${Math.round(ML.memLoad / 1048576)} · ${whSize()} · ${isPhone() ? 'cel' : 'pc'} · ${localStorage.getItem('ml-opt') || 'all'}${localStorage.getItem('ml-noprepack') ? ' · noprepack' : ''}`; localStorage.setItem('diag-peak', String(Math.round(peak / 1048576))); }); }
 // Instalar la app: Android y computador usan el aviso del navegador; en iPhone se explica cómo agregarla
 let installEvt = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;

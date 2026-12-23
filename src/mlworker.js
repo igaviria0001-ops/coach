@@ -34,7 +34,10 @@ async function load(kind, id) {
     if (tot > 5e6) postMessage({ id, type: 'download', kind, pct: Math.min(99, Math.round((got / tot) * 100)) });
   };
   // poca memoria: sin la reserva grande de ONNX (arena) ni los planes de memoria por adelantado
-  const session_options = cfg.lowmem ? { enableCpuMemArena: false, enableMemPattern: false } : undefined;
+  let session_options = cfg.lowmem ? { enableCpuMemArena: false, enableMemPattern: false } : {};
+  if (cfg.opt) session_options.graphOptimizationLevel = cfg.opt;
+  if (cfg.noprepack) session_options.extra = { session: { disable_prepacking: '1' } };
+  if (!Object.keys(session_options).length) session_options = undefined;
   const opts = kind === 'whisper'
     ? { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback, session_options }
     : { dtype: 'q8', device: 'wasm', progress_callback, session_options };
@@ -47,7 +50,7 @@ async function load(kind, id) {
 self.onmessage = async (ev) => {
   const { id, cmd, base: b, cfg: c } = ev.data; setup(b, c);
   try {
-    if (cmd === 'load') { await load(ev.data.kind, id); postMessage({ id, type: 'done', threads: env.backends.onnx.wasm.numThreads }); return; }
+    if (cmd === 'load') { await load(ev.data.kind, id); tick(); postMessage({ type: 'mem', now: wasmBytes(), peak, load: peak }); postMessage({ id, type: 'done', threads: env.backends.onnx.wasm.numThreads }); return; }
     if (cmd === 'asr') {
       const m = await load('whisper', id); const t0 = performance.now();
       const r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: 'word' });

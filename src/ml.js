@@ -5,14 +5,14 @@ export const onDownload = (fn) => { dl = fn; };
 const base = () => new URL('./', location.href).href;
 // Cómo cargar los modelos en este equipo (lo decide asr.js según el celular y si ya se cerró antes por memoria)
 let cfg = {}; export const setMlCfg = (c) => { cfg = c; };
-export let memPeak = 0, memNow = 0; let memFn = null; export const onMem = (fn) => { memFn = fn; };
+export let memPeak = 0, memNow = 0, memLoad = 0; let memFn = null; export const onMem = (fn) => { memFn = fn; };
 
 function worker() {
   if (W) return W;
   W = new Worker(new URL('mlworker.js', location.href), { type: 'module' });
   W.onmessage = (ev) => {
     const m = ev.data; if (m.type === 'download') { dl && dl(m.pct, m.kind); return; }
-    if (m.type === 'mem') { memNow = m.now; if (m.peak > memPeak) memPeak = m.peak; memFn && memFn(memNow, memPeak); return; }
+    if (m.type === 'mem') { if (m.load) memLoad = m.load; memNow = m.now; if (m.peak > memPeak) memPeak = m.peak; memFn && memFn(memNow, memPeak); return; }
     const p = pend.get(m.id); if (!p) return;
     pend.delete(m.id);
     if (m.type === 'error') p.rej(new Error(m.message)); else p.res(m);
