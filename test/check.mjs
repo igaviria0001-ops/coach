@@ -44,5 +44,15 @@ assert.ok(sc.general >= 0 && sc.general <= 100 && fb.best && fb.best.text);
   assert.ok(L.clarity.hedges.length >= 2 && L.structure.weakOpen === 'bueno' && L.structure.closing.call, 'seguridad y estructura');
   const R = fullReport({ ...a, words: fake.words, hasWords: true, punct: true }, { type: 'exposicion' });
   assert.ok(R.F.length >= 8 && R.D.general >= 0 && R.D.general <= 100, 'hallazgos ' + R.F.length);
+  // uso de conectores, errores del idioma y modalidad
+  const t2 = 'Por lo tanto pienso de que el agua es importante. Pero sin embargo hubieron muchos problemas. Entonces la gente no cuida. Entonces hay que cerrar la llave. Entonces todos ganamos.';
+  const w2 = W(t2).map((w) => ({ w: w.w, s: w.start, e: w.end })); const f2 = { words: w2, fillers: [], pauses: [], punct: true, sentences: [], hasWords: true };
+  const L2 = analyzeLanguage(f2, { type: 'general' });
+  assert.ok(L2.grammar.some((g) => g.p === 'pienso de que') && L2.grammar.some((g) => g.p === 'hubieron'), 'gramática ' + JSON.stringify(L2.grammar.map((g) => g.p)));
+  assert.ok(L2.connUse.pairs.some((x) => x.p === 'pero sin embargo') && L2.connUse.badOpener && L2.connUse.tic && L2.connUse.tic.p === 'entonces', 'conectores mal usados ' + JSON.stringify(L2.connUse));
+  const R2 = fullReport({ ...a, words: w2, hasWords: true, punct: true }, { type: 'general', mode: 'leido' });
+  assert.ok(R2.D.coherencia === undefined && R2.D.hasLang === false && !R2.F.some((f) => f.cat === 'vocabulario'), 'leído sin lenguaje');
+  const R3 = fullReport({ ...a, words: w2, hasWords: true, punct: true }, { type: 'general', mode: 'improvisado' });
+  assert.ok(R3.F.some((f) => /error/.test(f.title)) && R3.F.some((f) => /doble/.test(f.title)), 'hallazgos de conectores ' + R3.F.map((f) => f.title).join(' | '));
 }
 console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllables, med: a.pitch.median, pausas: a.pauses.length, sc }));

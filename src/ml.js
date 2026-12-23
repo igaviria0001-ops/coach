@@ -1,0 +1,40 @@
+// Habla con el trabajador de modelos (mlworker.js). Un solo trabajador para Whisper y el analizador de sentido.
+let W = null, seq = 0; const pend = new Map();
+let dl = null; // quién muestra el avance de una descarga (solo la primera vez)
+export const onDownload = (fn) => { dl = fn; };
+const base = () => new URL('./', location.href).href;
+
+function worker() {
+  if (W) return W;
+  W = new Worker(new URL('mlworker.js', location.href), { type: 'module' });
+  W.onmessage = (ev) => {
+    const m = ev.data; if (m.type === 'download') { dl && dl(m.pct, m.kind); return; }
+    const p = pend.get(m.id); if (!p) return;
+    pend.delete(m.id);
+    if (m.type === 'error') p.rej(new Error(m.message)); else p.res(m);
+  };
+  W.onerror = (e) => { for (const [, p] of pend) p.rej(new Error(e.message || 'El trabajador de modelos falló')); pend.clear(); W = null; for (const k in loaded) loaded[k] = null; };
+  return W;
+}
+function call(msg, transfer) {
+  return new Promise((res, rej) => {
+    const id = ++seq; pend.set(id, { res, rej });
+    worker().postMessage({ ...msg, id, base: base() }, transfer || []);
+  });
+}
+
+const loaded = {};
+// Cargar un modelo con anticipación (por ejemplo, mientras la persona graba)
+export function preload(kind) {
+  if (!loaded[kind]) loaded[kind] = call({ cmd: 'load', kind }).then((r) => { try { localStorage.setItem(kind === 'whisper' ? 'wh-ok' : 'sem-ok', '1'); } catch (e) { void e; } return r; }).catch((e) => { loaded[kind] = null; throw e; });
+  return loaded[kind];
+}
+export async function asrChunk(pcm) {
+  await preload('whisper');
+  const copy = pcm.slice(); return call({ cmd: 'asr', pcm: copy }, [copy.buffer]);
+}
+export async function embedTexts(texts) {
+  await preload('sem');
+  const r = await call({ cmd: 'embed', texts }); return r.vectors;
+}
+export const workerOk = () => typeof Worker !== 'undefined';

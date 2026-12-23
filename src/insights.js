@@ -24,7 +24,8 @@ const top = (obj, n = 3) => Object.entries(obj).sort((x, y) => y[1] - x[1]).slic
 
 // ---------- puntajes por área ----------
 export function dimensions(a, L, ctx = {}) {
-  const T = TYPES[ctx.type] || TYPES.general; const v = voiceScores(a);
+  const M = ctx.mode || 'preparado';
+  const T = modeType(TYPES[ctx.type] || TYPES.general, M); const v = voiceScores(a);
   const d = { fluidez: v.fluidez, ritmo: v.ritmo, voz: v.expresividad, proyeccion: v.proyeccion };
   // ritmo según el tipo de discurso
   const s = a.rate.sps; const [lo, hi] = T.spsRange;
@@ -32,34 +33,46 @@ export function dimensions(a, L, ctx = {}) {
   if (a.rate.art > 7.2) d.ritmo = Math.min(d.ritmo, lerp(a.rate.art, 7.2, 100, 8.7, 40));
   if (a.flat && a.flat.length) d.voz = clamp(d.voz - Math.min(20, a.flat.reduce((x, f) => x + (f.t1 - f.t0), 0) / Math.max(1, a.talkDur) * 40));
   d.voz = clamp(d.voz * 0.75 + d.proyeccion * 0.25);
-  if (!L || !L.ok) { d.seguridad = v.seguridad; return { ...d, general: clamp((d.fluidez + d.ritmo + d.voz) / 3), hasLang: false }; }
+  if (M === 'leido' || !L || !L.ok) { d.seguridad = v.seguridad; const g = M === 'leido' ? (d.fluidez * 1.2 + d.ritmo * 1.2 + d.voz * 1.4 + d.seguridad * 0.8) / 4.6 : (d.fluidez + d.ritmo + d.voz) / 3; return { ...d, general: clamp(g), hasLang: false, mode: M }; }
+  if (M === 'improvisado') d.fluidez = clamp(d.fluidez * 0.85 + 15);
   const per100 = (n) => (n * 100) / Math.max(1, L.nWords);
   const vagueN = L.clarity.vague.length, intensN = L.clarity.intens.length;
   d.claridad = clamp(100 - per100(vagueN) * 10 - Math.max(0, per100(intensN) - 2) * 8 - L.sentences.long.length * 8 - L.sentences.yChains.length * 6);
   const repNoKey = L.repeated.filter((r) => !r.isKey).length;
-  d.vocabulario = clamp(lerp(L.vocab.mattr, 0.55, 30, 0.9, 100) - repNoKey * 7 - L.ngramRep.length * 8 - Math.min(15, L.closeRep.length * 3) + (L.vocab.freq ? lerp(L.vocab.richShare, 0.02, -10, 0.14, 10) - 0 : 0) + L.anaphora.length * 5);
+  d.vocabulario = clamp(lerp(L.vocab.mattr, 0.55, 30, 0.9, 100) - repNoKey * 7 - L.ngramRep.length * 8 - Math.min(15, L.closeRep.length * 3) + (L.vocab.freq ? lerp(L.vocab.richShare, 0.02, -10, 0.14, 10) - 0 : 0) + L.anaphora.length * 5 - (L.grammar || []).length * 8);
   const st = L.structure; const long = a.talkDur >= 25;
-  let e = (T.wantsStructure ? 60 : 75) + (long ? 0 : 10);
+  let e = (T.wantsStructure ? 60 : 75) + (long ? 0 : 10) + (M === 'improvisado' ? 8 : 0);
   if (st.hookTypes.length) e += 15; if (st.weakOpen) e -= 12; if (st.startedWithFiller) e -= 5;
   if (st.closing.marker || st.closing.call) e += 15; else if (T.wantsClose && long) e -= 10;
   if (st.closing.weak) e -= 10; if (st.signposts.length) e += 8; if (st.examples.length) e += 6; if (T.wantsData && st.data.length) e += 5;
   d.estructura = clamp(e);
   const co = L.coherence;
-  d.coherencia = clamp(co.cohesion * 55 + 35 * (co.topicCoverage == null ? 1 : co.topicCoverage) + Math.min(10, L.nConnTypes * 3) - co.drift.length * 15 - Math.max(0, co.jumps.length - 1) * 5);
+  const sm = co.sem; const cu = L.connUse;
+  if (sm) {
+    const tp = co.topicGiven && sm.topicSim != null ? lerp(sm.topicSim, 0.12, 20, 0.42, 100) : 85;
+    d.coherencia = clamp(tp * 0.4 + lerp(sm.flow, 0.08, 40, 0.38, 100) * 0.3 + Math.min(100, 55 + L.nConnTypes * 9) * 0.3 - sm.off.length * 10 - sm.forced.length * 10 - Math.max(0, sm.jumps.length - 1) * 6 - cu.pairs.length * 6 - (cu.tic ? 8 : 0) - (cu.badOpener ? 5 : 0));
+  } else d.coherencia = clamp(co.cohesion * 55 + (co.topicCoverage == null ? 35 : 35 * Math.min(1, co.topicCoverage * 1.5)) + Math.min(10, L.nConnTypes * 3) - co.drift.length * 12 - Math.max(0, co.jumps.length - 1) * 5 - cu.pairs.length * 6 - (cu.tic ? 8 : 0));
   const r = L.register; const dist = r.score < r.want[0] ? r.want[0] - r.score : r.score > r.want[1] ? r.score - r.want[1] : 0;
   d.registro = clamp(100 - dist * 2.2 - r.vulgar.length * 25);
   d.seguridad = clamp(v.seguridad - per100(L.clarity.hedges.length) * 7 - L.clarity.apologies.length * 12);
   const aud = L.audience; const youWe = per100(aud.you + aud.we);
   d.publico = clamp((T.wantsAudience ? 45 : 60) + aud.invites.length * 14 + aud.questions.length * 10 + youWe * 5 - (aud.me > 2 * (aud.you + aud.we) + 4 ? 12 : 0));
   // general: pesos según el tipo
-  const w = { fluidez: 1.2, ritmo: 1, voz: 1, claridad: 1, vocabulario: 0.9, estructura: T.wantsStructure ? 1 : 0.4, coherencia: 1, registro: 0.7, seguridad: 1, publico: T.wantsAudience ? 0.9 : 0.3 };
+  const w = { fluidez: 1.2, ritmo: 1, voz: 1, claridad: 1, vocabulario: 0.9, estructura: (T.wantsStructure ? 1 : 0.4) * (M === 'improvisado' ? 0.6 : M === 'preparado' ? 1.2 : 1), coherencia: 1, registro: 0.7, seguridad: 1, publico: T.wantsAudience ? 0.9 : 0.3 };
   let tot = 0, wt = 0; for (const [k, x] of Object.entries(w)) { tot += d[k] * x; wt += x; }
-  return { ...d, general: clamp(tot / wt), hasLang: true };
+  return { ...d, general: clamp(tot / wt), hasLang: true, mode: M };
+}
+// Lo que se espera cambia según cómo se preparó lo que dices
+function modeType(T, M) {
+  if (M === 'improvisado') return { ...T, wantsHook: false, wantsData: false, wantsStory: false };
+  if (M === 'preparado') return { ...T, wantsHook: T.wantsHook || T.wantsStructure, wantsClose: T.wantsClose || T.wantsStructure };
+  return T;
 }
 
 // ---------- hallazgos ----------
 export function insights(a, L, ctx = {}) {
-  const T = TYPES[ctx.type] || TYPES.general; const F = []; const lang = L && L.ok;
+  const M = ctx.mode || 'preparado';
+  const T = modeType(TYPES[ctx.type] || TYPES.general, M); const F = []; const lang = L && L.ok && M !== 'leido';
   const add = (cat, kind, w, title, text, extra = {}) => F.push({ cat, kind, w, title, text, moments: [], ...extra });
   const fm = (f) => ({ t0: f.t, t1: f.end, label: f.label });
   const fill = a.fillers.filter((f) => f.kind !== 'estirada' && f.kind !== 'repeticion');
@@ -80,7 +93,9 @@ export function insights(a, L, ctx = {}) {
       const mx = Math.max(...parts); const k = parts.indexOf(mx);
       if (mx / fill.length >= 0.6) add('fluidez', 'idea', 18, `Las muletillas se juntan ${['al principio', 'en la mitad', 'al final'][k]}`, ['Es el arranque, cuando los nervios pesan más. Llevar las dos primeras frases muy claras en la cabeza ayuda mucho.', 'Probablemente es donde menos tenías preparada la idea. Ese tramo es el que más conviene ensayar.', 'Suele pasar cuando no se sabe cómo cerrar. Prepara tu última frase antes de empezar.'][k], { moments: fill.filter((f) => f.t >= k * third && f.t < (k + 1) * third).map(fm), ex: k === 2 ? 'cierre' : k === 0 ? 'apertura' : 'cambia' });
     }
-  } else if (a.talkDur > 15) add('fluidez', 'fuerte', 60, 'Cero muletillas', `Hablaste ${Math.round(a.talkDur)} segundos sin "eh", "o sea" ni "este". Eso suena preparado y seguro.`);
+    if (M === 'improvisado' && pm < 3) { const f = F[F.length - 1]; if (f && f.cat === 'fluidez') { f.kind = 'idea'; f.w = 20; f.text = `Para estar improvisando es poco: vas bien. ${f.text}`; } }
+    if (M === 'leido') { const f = F.find((x) => x.cat === 'fluidez' && /muletilla/.test(x.title)); if (f) f.text = `Leyendo no deberían salir: ${f.text} Lee una frase con los ojos antes de decirla, así no te adelantas.`; }
+  } else if (a.talkDur > 15) add('fluidez', 'fuerte', 60, M === 'improvisado' ? 'Cero muletillas, y sin preparar' : 'Cero muletillas', `Hablaste ${Math.round(a.talkDur)} segundos sin "eh", "o sea" ni "este". Eso suena preparado y seguro.`);
   const str = a.fillers.filter((f) => f.kind === 'estirada');
   if (str.length >= 2) add('fluidez', 'mejorar', 18 + str.length * 4, `Estiraste ${pl(str.length, 'sílaba', 'sílabas')} mientras pensabas`, 'Alargar una sílaba ("queeee", "yyyy") es una muletilla disfrazada: llena el silencio igual que un "eh". Termina la palabra y haz la pausa después.', { moments: str.map(fm), ex: 'cambia' });
   const reps = a.fillers.filter((f) => f.kind === 'repeticion');
@@ -125,6 +140,11 @@ export function insights(a, L, ctx = {}) {
   if (a.thirds && a.thirds[0].db != null && a.thirds[2].db != null && a.thirds[0].db - a.thirds[2].db > 4) add('voz', 'mejorar', 16, 'Te vas apagando', `El último tercio sonó ${Math.round(a.thirds[0].db - a.thirds[2].db)} dB más bajo que el primero. Mantén la energía hasta el cierre.`, { ex: 'proyeccion', moments: [{ t0: a.dur * 0.66, t1: a.dur, label: 'último tercio' }] });
   if (a.snr < 15) add('voz', 'idea', 30, 'Mucho ruido de fondo', 'La grabación tiene bastante ruido. Eso puede hacer que algunas medidas fallen. Graba en un lugar más silencioso o con el celular más cerca.');
 
+  if (M === 'leido') {
+    const commas = (a.sentences || []).length; const pz = a.pauses.length;
+    if (a.talkDur > 15 && pz < Math.max(2, commas * 0.6)) add('ritmo', 'mejorar', 22, 'Lees de corrido', 'Respeta los puntos y las comas con una pausa: leer sin respirar hace que el texto se oiga apurado y cueste entenderlo.', { ex: 'pausas' });
+    if (a.pitch.sdSt < 2.4) add('voz', 'idea', 14, 'Lee como si lo estuvieras contando', 'Al leer, la voz tiende a quedarse en una nota. Marca con la voz la palabra importante de cada frase, como si se la contaras a alguien.', { ex: 'clave' });
+  }
   if (!lang) return finish(F);
   const per100 = (n) => (n * 100) / Math.max(1, L.nWords);
   const mo = (x) => ({ t0: x.t0, t1: x.t1, label: x.label });
@@ -172,20 +192,48 @@ export function insights(a, L, ctx = {}) {
   if (T.wantsData) { if (st.data.length) add('estructura', 'fuerte', 10, 'Usaste datos o cifras', 'Los números dan credibilidad.', { moments: st.data.slice(0, 5).map(mo) }); else if (long) add('estructura', 'idea', 12, 'Sin datos', 'En este tipo de discurso, un dato concreto (una cifra, un porcentaje, un resultado) le da mucha credibilidad a lo que dices.'); }
   if (T.wantsStory) { if (st.story.length) add('estructura', 'fuerte', 12, 'Contaste una experiencia', 'Las historias personales conectan más que cualquier argumento.', { moments: st.story.map(mo) }); else if (long) add('estructura', 'idea', 12, 'Falta una historia', 'Una anécdota corta ("recuerdo cuando…") hace que el público se identifique contigo.'); }
 
+  if (M === 'improvisado') {
+    const first = a.words[0] ? a.words[0].s : 9;
+    if (first <= 1.3) add('estructura', 'fuerte', 14, 'Arrancaste sin dudar', `Empezaste a hablar a los ${first.toFixed(1)} s: improvisando, eso es lo más difícil.`);
+    const blank = a.pauses.filter((p) => p.len >= 2.4 && p.kind !== 'entre ideas');
+    if (blank.length) add('fluidez', 'mejorar', 18 + blank.length * 6, `Te quedaste en blanco ${blank.length === 1 ? 'una vez' : `${blank.length} veces`}`, 'Cuando no sepas qué decir, no te detengas: repite tu idea principal con otras palabras, da un ejemplo o di qué significa eso para ti. Así ganas tiempo sin que se note.', { moments: blank.map((p) => ({ t0: p.at - 1.5, t1: p.at + p.len + 0.5, label: 'silencio' })), ex: 'prep' });
+    const ct2 = L.connTypes; const opin = L.clarity.hedges.length > 0 || /\b(creo|pienso|considero|opino|para mi)\b/.test(L.structure.firstSentence ? L.structure.firstSentence.label.toLowerCase() : '');
+    const parts = { idea: opin || L.keywords.length >= 2, razon: !!(ct2.causa || ct2.consecuencia), ejemplo: !!(ct2.ejemplo || L.structure.story.length || L.structure.examples.length), cierre: !!(L.structure.closing.marker || L.structure.closing.call || ct2.conclusion) };
+    const have = Object.values(parts).filter(Boolean).length;
+    if (have >= 3 && a.talkDur > 25) add('estructura', 'fuerte', 18, 'Improvisaste con estructura', `Se oye ${['idea', 'razón', 'ejemplo', 'cierre'].filter((k, i) => Object.values(parts)[i]).join(', ')}: así se improvisa bien.`);
+    else if (a.talkDur > 20) add('estructura', 'mejorar', 20, 'Improvisa con un esqueleto', `Te faltó ${Object.entries(parts).filter(([, v]) => !v).map(([k]) => ({ idea: 'una idea clara al inicio', razon: 'una razón ("porque…")', ejemplo: 'un ejemplo', cierre: 'un cierre que vuelva a la idea' })[k]).join(', ')}. Al improvisar, usa siempre el mismo esqueleto: mi idea es…, porque…, por ejemplo…, por eso…`, { ex: 'prep' });
+  }
+
   // ===== COHERENCIA =====
   const co = L.coherence;
   if (L.keywords.length >= 2) add('coherencia', 'idea', 6, `Tu idea gira en torno a: ${L.keywords.slice(0, 4).map((k) => k.form).join(', ')}`, 'Son las palabras con significado que más usaste y que aparecen a lo largo de toda la toma. Si no son lo que querías transmitir, tu mensaje se desvió.');
-  if (co.topicGiven) {
-    if (co.topicHits === 0) add('coherencia', 'mejorar', 30, `Casi no hablaste de "${co.topic}"`, 'No aparece ninguna palabra de tu tema. Revisa si te fuiste por otro lado o si lo nombraste con otras palabras.', { ex: 'coherencia' });
-    else if (co.topicCoverage >= 0.8) add('coherencia', 'fuerte', 14, 'Te mantuviste en el tema', `Tu tema aparece a lo largo de toda la toma (${Math.round(co.topicCoverage * 100)} % de los tramos).`);
+  const sm = co.sem;
+  if (sm) {
+    if (co.topicGiven && sm.topicLevel === 'bajo') add('coherencia', 'mejorar', 38, `Te alejaste de tu tema: "${co.topic}"`, 'Por el sentido de lo que dijiste, casi no tiene relación con el tema que tenías. Antes de hablar, piensa en una sola frase qué quieres decir sobre ese tema y vuelve a ella cada vez que te desvíes.', { ex: 'coherencia', moments: sm.off.map(mo) });
+    else if (co.topicGiven && sm.topicLevel === 'medio') add('coherencia', 'idea', 16, 'Tocaste tu tema solo en parte', `Lo que dijiste tiene que ver con "${co.topic}", pero no siempre va al centro. Nombra el tema al principio y conecta cada idea con él.`, { ex: 'coherencia', moments: sm.off.map(mo) });
+    else if (co.topicGiven && sm.topicLevel === 'alto' && !sm.off.length) add('coherencia', 'fuerte', 18, 'Te mantuviste en el tema', `Todo lo que dijiste gira alrededor de "${co.topic}".`);
+    if (sm.off.length && !(co.topicGiven && sm.topicLevel === 'bajo')) add('coherencia', 'mejorar', 22 + sm.off.length * 6, `${pl(sm.off.length, 'momento se aleja', 'momentos se alejan')} ${co.topicGiven ? 'del tema' : 'de tu idea central'}`, `Por su sentido, ${sm.off.length === 1 ? 'este tramo no tiene que ver' : 'estos tramos no tienen que ver'} con ${co.topicGiven ? 'tu tema' : 'lo demás que dijiste'}: ${q(sm.off[0].label)}. Escúchalo: si no aporta a tu mensaje, quítalo; si aporta, di cómo se relaciona ("esto tiene que ver con… porque…").`, { moments: sm.off.map(mo), ex: 'coherencia' });
+    if (sm.forced.length) add('coherencia', 'mejorar', 26 + sm.forced.length * 5, `${pl(sm.forced.length, 'conector que no une', 'conectores que no unen')} lo que dices`, `Dijiste ${q(sm.forced[0].conn)}, pero la idea anterior no ${({ consecuencia: 'lleva a esa conclusión', causa: 'se explica con eso', contraste: 'se opone a lo que sigue' })[sm.forced[0].type]}. Un conector promete una relación: si no está, el público se pierde. Usa el que diga la relación real o cambia el orden de las ideas.`, { moments: sm.forced.map(mo), ex: 'conectores' });
+    if (sm.jumps.length >= 2) add('coherencia', 'mejorar', 16 + sm.jumps.length * 4, `${pl(sm.jumps.length, 'salto brusco', 'saltos bruscos')} entre ideas`, 'Pasaste a una idea que no se relaciona con la anterior y no lo anunciaste. Anuncia el cambio ("ahora, otro punto…", "pasando a…") o di cómo se conectan.', { moments: sm.jumps.map(mo), ex: 'conectores' });
+    else if (sm.flow >= 0.32 && !sm.off.length && (sm.units || []).length >= 4) add('coherencia', 'fuerte', 14, 'Cada idea sigue a la anterior', 'Tus ideas se relacionan entre sí de principio a fin: el discurso tiene un hilo.');
+  } else if (co.topicGiven) {
+    if (co.topicHits === 0) add('coherencia', 'mejorar', 26, `No nombraste tu tema: "${co.topic}"`, 'No aparece ninguna palabra de tu tema. Puede que lo hayas dicho con otras palabras o que te hayas ido por otro lado; escucha tu toma para saberlo.', { ex: 'coherencia' });
+    else if (co.topicCoverage >= 0.66) add('coherencia', 'fuerte', 12, 'Tu tema aparece de principio a fin', `Lo nombras en ${Math.round(co.topicCoverage * 100)} % de los tramos.`);
+    else if (co.topicCoverage < 0.34) add('coherencia', 'idea', 12, 'Nombras tu tema muy poco', 'Lo mencionas en una sola parte. Volver a él de vez en cuando ayuda a que el público no se pierda.', { ex: 'coherencia' });
   }
-  if (co.drift.length) add('coherencia', 'mejorar', 22 + co.drift.length * 6, `${pl(co.drift.length, 'tramo', 'tramos')} fuera de tu idea central`, `En estos momentos no aparece ninguna de tus palabras clave (${L.keywords.slice(0, 3).map((k) => k.form).join(', ')}). Puede ser un desvío del tema: escúchalo y decide si aporta o sobra.`, { moments: co.drift.map((g) => ({ t0: g.t0, t1: g.t1, label: 'tramo' })), ex: 'coherencia' });
-  if (co.jumps.length >= 2 && co.cohesion < 0.65) add('coherencia', 'mejorar', 16 + co.jumps.length * 3, `${pl(co.jumps.length, 'salto', 'saltos')} entre ideas sin conexión`, 'Pasaste de una idea a otra sin decir cómo se relacionan. Un conector ("por eso", "además", "sin embargo") o retomar una palabra de la frase anterior hace que el público te siga.', { moments: co.jumps.map(mo), ex: 'conectores' });
-  else if (co.cohesion >= 0.8 && L.sentences.n >= 4) add('coherencia', 'fuerte', 12, 'Ideas bien hiladas', 'Cada frase retoma algo de la anterior o la conecta: se te sigue con facilidad.');
+  if (!sm && co.jumps.length >= 2 && co.cohesion < 0.65) add('coherencia', 'mejorar', 16 + co.jumps.length * 3, `${pl(co.jumps.length, 'salto', 'saltos')} entre ideas sin conexión`, 'Pasaste de una idea a otra sin decir cómo se relacionan. Un conector ("por eso", "además", "sin embargo") o retomar una palabra de la frase anterior hace que el público te siga.', { moments: co.jumps.map(mo), ex: 'conectores' });
+  else if (!sm && co.cohesion >= 0.8 && L.sentences.n >= 4) add('coherencia', 'fuerte', 12, 'Ideas bien hiladas', 'Cada frase retoma algo de la anterior o la conecta: se te sigue con facilidad.');
   const nt = L.nConnTypes; const ct = L.connTypes;
   if (L.nWords >= 50 && L.connectors.length <= 1) add('coherencia', 'mejorar', 18, 'Casi sin conectores', 'Usaste muy pocas palabras que unan las ideas ("porque", "sin embargo", "por eso", "además"). Sin ellas, el discurso suena a lista suelta.', { ex: 'conectores' });
   else if (nt >= 4) add('coherencia', 'fuerte', 14, `Conectores variados (${nt} tipos)`, `Usaste conectores para ${Object.keys(ct).map((k) => CONNECTORS[k].name).join(', ')}.`, { moments: L.connectors.slice(0, 8).map(mo) });
   if (L.topConn && L.topConn[1] >= 4 && L.topConn[1] / Math.max(1, L.connectors.length) >= 0.45) add('coherencia', 'mejorar', 12 + L.topConn[1] * 2, `Siempre el mismo conector: ${q(L.topConn[0])} (${L.topConn[1]})`, `Varía: ${({ entonces: '"por eso", "así que", "por lo tanto"', pero: '"sin embargo", "aunque", "en cambio"', porque: '"ya que", "debido a", "dado que"', tambien: '"además", "asimismo", "incluso"' })[L.topConn[0].replace('é', 'e')] || 'busca otros del mismo tipo'}.`, { moments: L.connectors.filter((c) => c.p === L.topConn[0]).map(mo), ex: 'conectores' });
+  const cu = L.connUse;
+  if (cu.pairs.length) add('coherencia', 'mejorar', 20 + cu.pairs.length * 5, `${pl(cu.pairs.length, 'conector doble', 'conectores dobles')}: ${q(cu.pairs[0].label)}`, cu.pairs[0].why, { moments: cu.pairs.map(mo), ex: 'conectores' });
+  if (cu.badOpener) add('coherencia', 'mejorar', 16, `Empezaste con ${q(cu.badOpener.label)}`, 'Ese conector une con algo dicho antes, pero aún no habías dicho nada. Empieza presentando tu idea; el conector va después.', { moments: [mo(cu.badOpener)], ex: 'apertura' });
+  if (cu.tic) add('coherencia', 'mejorar', 16 + cu.tic.moments.length * 3, `${q(cu.tic.p)} al comienzo de ${cu.tic.moments.length} frases`, `Lo usas para arrancar cada frase, no para unir ideas: funciona como muletilla. Empieza directamente con la idea, o elige el conector según la relación (${cu.tic.p === 'entonces' ? '"por eso", "así que" solo si es consecuencia' : cu.tic.p === 'pero' ? '"sin embargo", "aunque" solo si hay contraste' : '"además", "por otro lado" para sumar'}).`, { moments: cu.tic.moments, ex: 'conectores' });
+  const gr = L.grammar || [];
+  if (gr.length) add('vocabulario', 'mejorar', 22 + gr.length * 6, `${pl(gr.length, 'error del idioma', 'errores del idioma')}: ${q(gr[0].label)} → ${q(gr[0].fix)}`, `${uniqBy(gr, (g) => g.p).slice(0, 3).map((g) => `${q(g.label)} → ${q(g.fix)}: ${g.why}`).join(' ')}`, { moments: gr.map(mo), ex: 'registro' });
+  else if (L.nWords > 60) add('vocabulario', 'fuerte', 8, 'Sin errores típicos del idioma', 'No se oyó ningún dequeísmo, «haiga», «hubieron» ni redundancias como «subir arriba».');
   if (T.wantsArguments && L.nWords > 40) { if (!ct.causa && !ct.consecuencia) add('coherencia', 'mejorar', 18, 'Opinión sin razones', 'Para defender una idea hay que decir por qué: "porque…", "ya que…", "por eso…". No se oyó ninguna razón conectada.', { ex: 'prep' }); if (!ct.contraste) add('coherencia', 'idea', 10, 'Sin contraargumento', 'Reconocer la otra postura ("aunque algunos piensan…, sin embargo…") hace tu argumento más fuerte.'); }
 
   // ===== REGISTRO =====

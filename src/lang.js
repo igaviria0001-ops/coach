@@ -1,7 +1,8 @@
 // Análisis del lenguaje de una toma: vocabulario, repeticiones, conectores, registro, claridad, estructura y coherencia.
 // Trabaja sobre las palabras con sus tiempos (a.words) y sus frases (a.sentences). Sin IA: reglas y conteos.
 import { norm } from './fillers.js';
-import { STOP, stem, CONNECTORS, INFORMAL, INFORMAL_PHRASES, VULGAR, FORMAL, VAGUE, VAGUE_PHRASES, INTENS, HEDGES, APOLOGIES, AUDIENCE, INVITE, WEAK_OPEN, HOOKS, CLOSE_MARK, CALL, WEAK_CLOSE, SYN, TYPES, freqRank, hasFreq } from './lexicon.js';
+import { STOP, stem, CONNECTORS, INFORMAL, INFORMAL_PHRASES, VULGAR, FORMAL, VAGUE, VAGUE_PHRASES, INTENS, HEDGES, APOLOGIES, AUDIENCE, INVITE, WEAK_OPEN, HOOKS, CLOSE_MARK, CALL, WEAK_CLOSE, SYN, TYPES, GRAMMAR, CONN_PAIRS, BAD_OPENERS, freqRank, hasFreq } from './lexicon.js';
+import { cos } from './sem.js';
 
 const NUMW = new Set(['uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce', 'quince', 'veinte', 'treinta', 'cuarenta', 'cincuenta', 'cien', 'ciento', 'doscientos', 'quinientos', 'mil', 'millon', 'millones', 'porcentaje', 'mitad', 'tercio', 'cuarto', 'doble', 'triple']);
 const REFER = new Set(['esto', 'eso', 'ello', 'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'asi', 'tambien', 'ademas', 'ahi', 'alli', 'aquello']);
@@ -182,22 +183,62 @@ export function analyzeLanguage(a, ctx = {}) {
 
   // ---------- coherencia ----------
   const segs = []; for (let k = 0; k < nSeg; k++) { const from = Math.floor((k * nW) / nSeg), to = Math.floor(((k + 1) * nW) / nSeg) - 1; const st = ci.filter((i) => i >= from && i <= to).map((i) => S[i]); const hitKey = st.filter((s) => keySet.has(s)).length; const hitTopic = st.filter((s) => topicStems.has(s)).length; segs.push({ from, to, t0: at(from), t1: end(to), nContent: st.length, hitKey, hitTopic }); }
-  const drift = keywords.length >= 2 ? segs.filter((g) => g.nContent >= 6 && g.hitKey === 0 && g.hitTopic === 0) : [];
   const csents = a.punct && (a.sentences || []).length >= 2 ? a.sentences.map((x) => ({ from: x.from, to: x.to, text: x.text, len: x.to - x.from + 1 })) : sents;
+  const firstReal = (from, to) => { let j = from; while (j <= to && fillerIdx.has(j)) j++; return j; };
+  const lexLinked = (k) => {
+    const A = new Set(ci.filter((i) => i >= csents[k - 1].from && i <= csents[k - 1].to).map((i) => S[i]));
+    const B = ci.filter((i) => i >= csents[k].from && i <= csents[k].to).map((i) => S[i]);
+    const share = B.some((s) => A.has(s) || keySet.has(s) || topicStems.has(s));
+    const j = firstReal(csents[k].from, csents[k].to);
+    return share || connIdx.has(j) || REFER.has(N[j]) || REFER.has(N[j + 1]);
+  };
+  // --- por sentido (si el analizador de sentido corrió): entiende el tema aunque uses otras palabras ---
+  const sem = ctx.sem && ctx.sem.units && ctx.sem.units.length ? ctx.sem : null;
+  let semRes = null;
+  if (sem) {
+    const U = sem.units.filter((u) => u.v && u.v.length);
+    const dim = U[0] ? U[0].v.length : 0;
+    const cen = new Array(dim).fill(0); for (const u of U) for (let d = 0; d < dim; d++) cen[d] += u.v[d];
+    const centralOf = (k) => { const c = cen.map((x, d) => x - U[k].v[d]); const nrm = Math.hypot(...c) || 1; return cos(U[k].v, c.map((x) => x / nrm)); };
+    const nWordsU = (u) => u.to - u.from + 1;
+    const units = U.map((u, k) => ({ from: u.from, to: u.to, t0: u.t0, t1: u.t1, text: u.text, n: nWordsU(u), topic: sem.topicV ? +cos(u.v, sem.topicV).toFixed(2) : null, central: U.length >= 3 ? +centralOf(k).toFixed(2) : 1, prev: k ? +cos(u.v, U[k - 1].v).toFixed(2) : null }));
+    const topicSim = sem.topicV && sem.allV ? +cos(sem.allV, sem.topicV).toFixed(2) : null;
+    // un tramo se aleja si no tiene que ver con el tema NI con el resto de lo que dijiste
+    const off = units.filter((u) => u.n >= 6 && (u.topic != null ? u.topic < 0.12 && u.central < 0.45 : U.length >= 4 && u.central < 0.18));
+    // salto: no se parece a lo anterior, no lo conecta nada y tampoco al tema central
+    const jumpsS = []; const forced = [];
+    for (let k = 1; k < units.length; k++) {
+      const u = units[k]; if (u.n < 5 || units[k - 1].n < 5) continue;
+      const j = firstReal(u.from, u.to); const conn = connectors.find((c) => c.i === j);
+      if (conn && ['consecuencia', 'causa', 'contraste'].includes(conn.type) && u.prev < 0.06 && (u.topic == null || u.topic < 0.2)) forced.push({ ...mom(j, conn.n), conn: conn.p, type: conn.type, prevText: units[k - 1].text, text: u.text });
+      else if (!conn && u.prev < 0.1 && u.central < 0.3 && !REFER.has(N[j])) jumpsS.push(mom(u.from, Math.min(6, u.n), u.text));
+    }
+    const flow = units.length > 1 ? +(units.slice(1).reduce((x, u) => x + Math.max(0, u.prev), 0) / (units.length - 1)).toFixed(2) : 1;
+    const focus = units.length ? +(units.reduce((x, u) => x + Math.max(0, u.central), 0) / units.length).toFixed(2) : 1;
+    semRes = { units, topicSim, topicLevel: topicSim == null ? null : topicSim >= 0.36 ? 'alto' : topicSim >= 0.22 ? 'medio' : 'bajo', off: off.map((u) => ({ t0: u.t0, t1: u.t1, i: u.from, n: u.n, label: u.text.split(' ').slice(0, 7).join(' ') + (u.n > 7 ? '…' : ''), topic: u.topic })), jumps: jumpsS, forced, flow, focus };
+  }
+  // --- por palabras (sin el analizador): solo cuentan las palabras del tema, no tus propias palabras clave ---
+  const drift = semRes ? [] : keywords.length >= 2 ? segs.filter((g) => g.nContent >= 6 && g.hitKey === 0 && g.hitTopic === 0) : [];
   const jumps = []; let cohesive = 0, counted = 0;
   for (let k = 1; k < csents.length; k++) {
     if (csents[k].len < 5 || csents[k - 1].len < 5) continue; counted++;
-    const A = new Set(ci.filter((i) => i >= csents[k - 1].from && i <= csents[k - 1].to).map((i) => S[i]));
-    const B = ci.filter((i) => i >= csents[k].from && i <= csents[k].to).map((i) => S[i]);
-    const share = B.some((s) => A.has(s) || keySet.has(s));
-    let j = csents[k].from; while (j <= csents[k].to && fillerIdx.has(j)) j++;
-    const linked = connIdx.has(j) || REFER.has(N[j]) || REFER.has(N[j + 1]);
-    if (share || linked) cohesive++; else jumps.push(mom(csents[k].from, Math.min(6, csents[k].len), csents[k].text));
+    if (lexLinked(k)) cohesive++; else jumps.push(mom(csents[k].from, Math.min(6, csents[k].len), csents[k].text));
   }
   const cohesion = counted ? cohesive / counted : 1;
   const topicGiven = topicStems.size > 0;
   const topicHits = ci.filter((i) => topicStems.has(S[i]));
-  const topicCoverage = topicGiven ? segs.filter((g) => g.hitTopic > 0 || g.hitKey > 0).length / segs.length : null;
+  const topicCoverage = topicGiven ? segs.filter((g) => g.hitTopic > 0).length / segs.length : null;
+
+  // ---------- uso de los conectores ----------
+  const connPairs = findPhrases(N, CONN_PAIRS.map((c) => c[0]), fillerIdx).map((f) => ({ ...f, why: CONN_PAIRS.find((c) => c[0] === f.p)[1], ...mom(f.i, f.n) }));
+  const j0 = firstReal(0, nW - 1); const opener = findPhrases(N.slice(j0, j0 + 3), BAD_OPENERS)[0];
+  const badOpener = opener && opener.i === 0 ? { p: opener.p, ...mom(j0, opener.n) } : null;
+  // conector usado como muletilla: el mismo al comienzo de muchas frases
+  const startConn = {}; for (const s0 of sents) { const j = firstReal(s0.from, s0.to); const c = connectors.find((x) => x.i === j); if (c) (startConn[c.p] = startConn[c.p] || []).push(mom(j, c.n)); }
+  const connTic = Object.entries(startConn).filter(([p, m]) => m.length >= 3 && m.length / Math.max(1, sents.length) >= 0.3 && ['entonces', 'y', 'pues', 'pero', 'bueno', 'asi que', 'tambien'].includes(p)).map(([p, m]) => ({ p, moments: m }))[0] || null;
+
+  // ---------- corrección del idioma ----------
+  const grammar = findPhrases(N, GRAMMAR.map((g) => g[0]), fillerIdx).map((f) => { const g = GRAMMAR.find((x) => x[0] === f.p); return { ...f, fix: g[1], why: g[2], ...mom(f.i, f.n) }; });
 
   return {
     ok: true, type, typeName: T.name, nWords: nW, nContent, nUnique: uniq.size, fillerIdx: [...fillerIdx],
@@ -209,6 +250,8 @@ export function analyzeLanguage(a, ctx = {}) {
     register: { score: formality, label: regLabel, fit: regFit, want: T.register, informal, vulgar, formal },
     audience: { you, we, me, invites, questions },
     structure: { weakOpen, startedWithFiller, hookTypes, firstSentence: first ? mom(first.from, first.len, first.text) : null, closing, lastSentence: last ? mom(last.from, last.len, last.text) : null, signposts, examples, data, story },
-    coherence: { segs, drift, jumps, cohesion: +cohesion.toFixed(2), topicGiven, topicHits: topicHits.length, topicCoverage, topic: ctx.topic || '' },
+    coherence: { segs, drift, jumps, cohesion: +cohesion.toFixed(2), topicGiven, topicHits: topicHits.length, topicCoverage, topic: ctx.topic || '', sem: semRes },
+    connUse: { pairs: connPairs, badOpener, tic: connTic },
+    grammar,
   };
 }

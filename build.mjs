@@ -4,7 +4,7 @@ import fs from 'fs';
 const prod = process.argv.includes('--prod');
 fs.rmSync('dist', { recursive: true, force: true });
 fs.cpSync('public', 'dist', { recursive: true });
-await esbuild.build({ entryPoints: { app: 'src/main.js', labsem: 'src/labsem.js' }, bundle: true, splitting: true, format: 'esm', outdir: 'dist', chunkNames: 'chunks/[name]-[hash]', minify: prod, sourcemap: !prod, target: ['chrome110', 'safari16.4', 'firefox115'], logLevel: 'warning', external: ['fs', 'path', 'url', 'worker_threads', 'os', 'crypto', 'module'] });
+await esbuild.build({ entryPoints: { app: 'src/main.js', labsem: 'src/labsem.js', mlworker: 'src/mlworker.js' }, bundle: true, splitting: true, format: 'esm', outdir: 'dist', chunkNames: 'chunks/[name]-[hash]', minify: prod, sourcemap: !prod, target: ['chrome110', 'safari16.4', 'firefox115'], logLevel: 'warning', external: ['fs', 'path', 'url', 'worker_threads', 'os', 'crypto', 'module'] });
 fs.copyFileSync('src/app.css', 'dist/app.css');
 fs.mkdirSync('dist/fonts', { recursive: true });
 for (const f of ['@fontsource-variable/fraunces/files/fraunces-latin-wght-normal.woff2', '@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2']) fs.copyFileSync('node_modules/' + f, 'dist/fonts/' + f.split('/').pop());

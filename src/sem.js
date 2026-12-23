@@ -1,32 +1,13 @@
 // Coherencia por sentido: un modelo pequeño de frases (MiniLM multilingüe, unos 120 MB, se baja una vez)
 // convierte cada idea en un vector; así se mide si hablas del tema aunque uses otras palabras.
-let ext = null, loading = null;
+import { embedTexts, preload, onDownload } from './ml.js';
 export const SEM_MODEL = 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
 export const semCached = () => localStorage.getItem('sem-ok') === '1';
-
-export async function loadSem(onStatus) {
-  if (ext) return ext;
-  if (loading) return loading;
-  loading = (async () => {
-    const T = await import('@huggingface/transformers');
-    T.env.allowLocalModels = false;
-    T.env.backends.onnx.wasm.wasmPaths = new URL('ort-tf/', location.href).href;
-    const seen = {};
-    ext = await T.pipeline('feature-extraction', SEM_MODEL, { dtype: 'q8', device: 'wasm', progress_callback: (p) => {
-      if (p.status !== 'progress' || !p.total) return; seen[p.file] = [p.loaded, p.total];
-      const tot = Object.values(seen).reduce((a, x) => a + x[1], 0), got = Object.values(seen).reduce((a, x) => a + x[0], 0);
-      if (tot > 5e6) onStatus && onStatus(`Bajando el analizador de sentido (solo la primera vez): ${Math.round((got / tot) * 100)} %`);
-    } });
-    try { localStorage.setItem('sem-ok', '1'); } catch (e) { void e; }
-    return ext;
-  })();
-  try { return await loading; } finally { loading = null; }
-}
+export const semWarmup = () => { if (semCached()) preload('sem').catch(() => {}); };
 
 export async function embed(texts, onStatus) {
-  const e = await loadSem(onStatus);
-  const out = await e(texts, { pooling: 'mean', normalize: true });
-  return out.tolist().map((v) => v.map((x) => Math.round(x * 1e4) / 1e4));
+  onDownload((pct) => onStatus && onStatus(`Descargando el analizador de sentido (solo esta vez): ${pct} %`));
+  try { const V = await embedTexts(texts); return V.map((v) => v.map((x) => Math.round(x * 1e4) / 1e4)); } finally { onDownload(null); }
 }
 export const cos = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 

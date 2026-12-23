@@ -5,6 +5,8 @@
 //  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación y con los "eh". Mejor en computador.
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
+import { preload, asrChunk, onDownload, workerOk } from './ml.js';
+
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
   whisper: { name: 'Equilibrado', detail: 'Whisper small · unos 240 MB la primera vez · ideal en celular', mb: 240, punct: true },
@@ -13,10 +15,10 @@ export const ENGINES = {
 };
 
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+// El Equilibrado para todo: entiende muy bien en celular y en computador. Solo equipos con muy poca memoria usan el rápido.
 export function autoEngine() {
   const mem = navigator.deviceMemory || 4;
-  if (!isPhone() && mem >= 8) return 'parakeet';
-  return mem >= 3 ? 'whisper' : 'vosk';
+  return mem >= 2 ? 'whisper' : 'vosk';
 }
 
 // ---------- Vosk ----------
@@ -92,7 +94,7 @@ async function loadWhisper(onStatus) {
   wh = await T.pipeline('automatic-speech-recognition', 'Xenova/whisper-small', {
     dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm',
     progress_callback: (p) => {
-      if (p.status !== 'progress' || !p.total) return; seen[p.file] = [p.loaded, p.total];
+      if (p.status !== 'progress' || !p.total) return; if (!seen[p.file] && p.loaded < p.total) seen._fresh = [0, 0]; seen[p.file] = [p.loaded, p.total]; if (!seen._fresh) return;
       const tot = Object.values(seen).reduce((a, x) => a + x[1], 0), got = Object.values(seen).reduce((a, x) => a + x[0], 0);
       if (tot > 5e6) onStatus && onStatus(`Bajando el reconocedor equilibrado (solo la primera vez): ${Math.round((got / tot) * 100)} %`);
     },
@@ -125,6 +127,22 @@ function dropLoops(words) {
   }
   return out;
 }
+// Whisper en el trabajador aparte: la pantalla sigue fluida y la barra avanza según lo que tarda cada trozo en este equipo.
+async function whisperWorker(pcm16k, onProgress) {
+  const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1; let words = [];
+  let est = +localStorage.getItem('wh-ms') || (isPhone() ? 14000 : 7000);
+  for (let c = 0; c < n; c++) {
+    const off = cuts[c] / 16000; const t0 = performance.now(); const len = (cuts[c + 1] - cuts[c]) / 16000;
+    const expect = est * (0.55 + 0.45 * Math.min(1, len / 25));
+    const tick = setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); onProgress && onProgress((c + Math.min(0.97, f)) / n); }, 150);
+    let r; try { r = await asrChunk(pcm16k.subarray(cuts[c], cuts[c + 1])); } finally { clearInterval(tick); }
+    for (const ch of r.chunks || []) { const t = (ch.text || '').trim(); if (!t) continue; const a = ch.timestamp[0] ?? 0, b = ch.timestamp[1] ?? a + 0.3; words.push({ w: t, start: a + off, end: Math.max(a + 0.05, b) + off }); }
+    const took = performance.now() - t0; est = Math.round(est * 0.4 + took * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
+    try { localStorage.setItem('wh-ms', String(est)); } catch (e) { void e; }
+    onProgress && onProgress((c + 1) / n);
+  }
+  return dropLoops(words);
+}
 async function whisperRecognize(asr, pcm16k, onProgress) {
   const cuts = silenceCuts(pcm16k); let words = [];
   for (let c = 0; c < cuts.length - 1; c++) {
@@ -151,6 +169,16 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
   const t0 = performance.now();
   if (engine === 'none') return { words: [], engine, punct: false, ms: 0 };
   pcm16k = forAsr(pcm16k);
+  if (engine === 'whisper' && workerOk()) {
+    try {
+      onStatus && onStatus(whisperCached() ? 'Preparando el motor…' : 'Preparando el motor equilibrado…');
+      onDownload((pct) => onStatus && onStatus(`Descargando el motor equilibrado (solo esta vez): ${pct} %`));
+      await preload('whisper'); onDownload(null);
+      onStatus && onStatus('Escuchando lo que dijiste…');
+      const words = await whisperWorker(pcm16k, onProgress);
+      return { words, engine, punct: true, ms: performance.now() - t0 };
+    } catch (e) { console.warn('Trabajador de Whisper falló; sigo sin él', e); onDownload(null); }
+  }
   if (engine === 'whisper') {
     const m = await loadWhisper(onStatus); onStatus && onStatus('Escuchando lo que dijiste…');
     const words = await whisperRecognize(m, pcm16k, onProgress);
@@ -174,3 +202,6 @@ export function voskDoubt(words) {
   const low = c.filter((w) => w.conf < 0.6).length / c.length; const avg = c.reduce((a, w) => a + w.conf, 0) / c.length;
   return low > 0.2 || avg < 0.8;
 }
+
+// Mientras la persona graba, el motor ya se va cargando: al terminar, el análisis arranca de una.
+export function warmup(engine) { if (engine === 'whisper' && whisperCached() && workerOk()) preload('whisper').catch(() => {}); }
