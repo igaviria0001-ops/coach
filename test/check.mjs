@@ -1,0 +1,33 @@
+// Pruebas rápidas que corren antes de publicar: reglas de muletillas, texto limpio, alineación y análisis de una señal sintética.
+import assert from 'assert';
+import { findFillers, cleanText } from '../src/fillers.js';
+import { alignWords, syllables } from '../src/align.js';
+import { analyze } from '../src/analysis.js';
+import { scores, feedback } from '../src/score.js';
+
+const W = (txt, gap = 0.1) => { let t = 0; return txt.split(' ').map((w) => { const d = 0.08 * w.length + 0.1; const o = { w, start: t, end: t + d }; t += d + (w.endsWith(',') || w.endsWith('.') ? 0.4 : gap); return o; }); };
+const ids = (txt, punct = true) => findFillers(W(txt), { punct }).map((f) => f.id);
+
+assert.deepStrictEqual(ids('Bueno, o sea, hoy les quiero hablar de algo que, este, me parece importante.'), ['bueno', 'osea', 'este']);
+assert.deepStrictEqual(ids('Este libro me gustó mucho.'), []);
+assert.deepStrictEqual(ids('Me compré un tipo de pan raro.'), []);
+assert.deepStrictEqual(ids('Fue tipo increíble, la verdad.'), ['tipo', 'laverdad']);
+assert.deepStrictEqual(ids('La gente se pierde, ¿no?'), ['no']);
+assert.deepStrictEqual(ids('No quiero ir.'), []);
+assert.deepStrictEqual(ids('Eh, la idea es que, que funcione.'), ['eh', 'rep']);
+assert.deepStrictEqual(ids('Y como que no sé qué decir.'), ['comoque']);
+assert.ok(cleanText(W('Bueno, o sea, hoy les quiero hablar, ¿no?'), findFillers(W('Bueno, o sea, hoy les quiero hablar, ¿no?'), { punct: true })).startsWith('Hoy les quiero hablar'));
+assert.strictEqual(syllables('perseverancia'), 5); assert.strictEqual(syllables('quiero'), 2); assert.strictEqual(syllables('días'), 2);
+const al = alignWords('Tres tristes tigres tragaban trigo', W('tres tristes tigre tragaban'));
+assert.ok(al.accuracy >= 0.75 && al.ops.some((o) => o.op === 'falta'));
+
+// señal sintética: "sílabas" de vocal con tono que sube y baja, separadas por silencios
+const SR = 16000, pcm = new Float32Array(SR * 12); let ph = 0;
+for (let s = 0; s < 12; s += 0.2) { if (Math.floor(s) % 4 === 3) continue; const f0 = 120 + 30 * Math.sin(s); for (let i = 0; i < 0.13 * SR; i++) { const k = Math.floor(s * SR) + i; ph += (2 * Math.PI * f0) / SR; const env = Math.sin((Math.PI * i) / (0.13 * SR)); pcm[k] = 0.3 * env * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.25 * Math.sin(3 * ph)); } }
+const a = analyze(pcm, W('hoy quiero hablar de algo importante para todos nosotros en este día'), { punct: false });
+assert.ok(a.rate.syllables > 20, 'sílabas ' + a.rate.syllables);
+assert.ok(a.pitch.median > 90 && a.pitch.median < 170, 'tono ' + a.pitch.median);
+assert.ok(a.pauses.length >= 2, 'pausas ' + a.pauses.length);
+const sc = scores(a); const fb = feedback(a, sc);
+assert.ok(sc.general >= 0 && sc.general <= 100 && fb.best && fb.best.text);
+console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllables, med: a.pitch.median, pausas: a.pauses.length, sc }));

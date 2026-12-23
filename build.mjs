@@ -1,0 +1,18 @@
+// Construye la app en dist/ (lo que se publica en GitHub Pages).
+import * as esbuild from 'esbuild';
+import fs from 'fs';
+const prod = process.argv.includes('--prod');
+fs.rmSync('dist', { recursive: true, force: true });
+fs.cpSync('public', 'dist', { recursive: true });
+await esbuild.build({ entryPoints: { app: 'src/main.js' }, bundle: true, splitting: true, format: 'esm', outdir: 'dist', chunkNames: 'chunks/[name]-[hash]', minify: prod, sourcemap: !prod, target: ['chrome110', 'safari16.4', 'firefox115'], logLevel: 'warning', external: ['fs', 'path', 'url', 'worker_threads', 'os', 'crypto', 'module'] });
+fs.copyFileSync('src/app.css', 'dist/app.css');
+fs.mkdirSync('dist/fonts', { recursive: true });
+for (const f of ['@fontsource-variable/fraunces/files/fraunces-latin-wght-normal.woff2', '@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2']) fs.copyFileSync('node_modules/' + f, 'dist/fonts/' + f.split('/').pop());
+fs.writeFileSync('dist/sw.js', fs.readFileSync('src/sw.js', 'utf8').replace('__VERSION__', Date.now().toString(36)));
+// motor de ONNX (para Parakeet) y de llama.cpp (IA local), servidos desde la propia app
+fs.mkdirSync('dist/ort', { recursive: true });
+for (const f of fs.readdirSync('node_modules/onnxruntime-web/dist')) if (/^ort-wasm-simd-threaded(\.jsep)?\.(wasm|mjs)$/.test(f)) fs.copyFileSync('node_modules/onnxruntime-web/dist/' + f, 'dist/ort/' + f);
+fs.mkdirSync('dist/wllama', { recursive: true });
+fs.copyFileSync('node_modules/@wllama/wllama/esm/wasm/wllama.wasm', 'dist/wllama/wllama.wasm');
+if (fs.existsSync('models')) fs.cpSync('models', 'dist/models', { recursive: true });
+console.log('ok');

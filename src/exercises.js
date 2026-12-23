@@ -1,0 +1,236 @@
+// Los ejercicios: qué se muestra en cada toma y cómo se mide si mejoraste.
+import { TEMAS, TRABALENGUAS, FRASES_INTENCION, INTENCIONES, TEXTOS_PAUSAS, TEXTOS_CLAVE, LECTURAS, PALABRAS, PREGUNTAS, PREP, pick, shuffle } from './content.js';
+import { alignWords, tokens, syllables } from './align.js';
+import { norm } from './fillers.js';
+
+const clamp = (x) => Math.max(0, Math.min(100, Math.round(x)));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const nFill = (a) => a.counts.muletillas + a.counts.rellenos;
+const noWords = 'Para esta parte necesitas un motor de transcripción (Ajustes).';
+
+export const CATEGORIES = [
+  { id: 'muletillas', name: 'Muletillas', ids: ['minuto', 'cambia', 'repite', 'palabras'] },
+  { id: 'ritmo', name: 'Ritmo y pausas', ids: ['ritmo', 'pausas', 'trabalenguas', 'guion'] },
+  { id: 'voz', name: 'Tono y voz', ids: ['intenciones', 'clave', 'proyeccion', 'vocal', 'escucha'] },
+  { id: 'presion', name: 'Pensar y responder', ids: ['prep', 'simulacion', 'libre'] },
+];
+
+export const EXERCISES = {
+  libre: {
+    name: 'Hablar libre', trains: 'Todo', min: 2,
+    desc: 'Habla de un tema el tiempo que quieras. Es la toma que más dice de cómo hablas.',
+    build: ({ topic }) => ({ takes: [{ title: 'Habla libre', html: `<p class="topic">${esc(topic || pick(TEMAS))}</p><p class="hint">Habla al menos 30 segundos. Si te quedas en blanco, haz una pausa en vez de "eh".</p>`, seconds: 0, minSec: 15 }] }),
+    evaluate: null, // usa el informe completo
+  },
+  minuto: {
+    name: 'Un minuto sin muletillas', trains: 'Muletillas', min: 1.5,
+    desc: 'Un tema al azar y un minuto para hablar sin "eh", "o sea", "este", "pues"… Cada muletilla suma. Cuando sientas que viene una, haz silencio.',
+    build: () => ({ takes: [{ title: 'Un minuto', html: `<p class="topic">${esc(pick(TEMAS))}</p>`, seconds: 60, liveCount: true }] }),
+    evaluate: ([r]) => {
+      const a = r.a, n = nFill(a);
+      // tramo más largo sin muletillas
+      const ts = [a.talkDur > 0 ? 0 : 0, ...a.fillers.filter((f) => f.kind !== 'estirada').map((f) => f.t), a.dur];
+      let best = 0; for (let i = 1; i < ts.length; i++) best = Math.max(best, ts[i] - ts[i - 1]);
+      return { score: clamp(100 - n * 12), metric: { key: 'muletillas_min', value: n, label: 'muletillas en un minuto' },
+        lines: [n === 0 ? 'Cero muletillas. Excelente.' : `${n} muletilla${n > 1 ? 's' : ''} en el minuto.`, `Tu tramo más largo sin muletillas: ${Math.round(best)} segundos.`, a.perMin.pausasDuda > 6 ? 'Hiciste varias pausas de duda: está bien, es mejor que el "eh". Con práctica se acortan.' : 'Buen manejo de los silencios.'] };
+    },
+  },
+  cambia: {
+    name: 'Cambia la muletilla por una pausa', trains: 'Muletillas', min: 3, needsLast: 'fillers',
+    desc: 'Repites tus propias frases donde dijiste una muletilla, pero en ese lugar haces un silencio corto.',
+    build: ({ last }) => {
+      if (!last || !last.analysis || !last.analysis.hasWords) return { error: 'Primero haz una toma de "Hablar libre" con transcripción: así sé dónde estaban tus muletillas.' };
+      const a = last.analysis; const sents = a.sentences.filter((s) => s.fillers > 0).sort((x, y) => y.fillers - x.fillers).slice(0, 3);
+      if (!sents.length) return { error: 'En tu última toma no hubo muletillas. Prueba "Un minuto sin muletillas".' };
+      const takes = sents.map((s, k) => {
+        const html = a.words.slice(s.from, s.to + 1).map((w, i) => { const gi = s.from + i; const f = a.fillers.find((x) => x.i >= 0 && gi >= x.i && gi < x.i + Math.max(1, x.n)); return f ? `<s class="fill">${esc(w.w)}</s> <span class="pausemark">pausa</span>` : esc(w.w); }).join(' ');
+        return { title: `Frase ${k + 1} de ${sents.length}`, html: `<p class="read">${html}</p><p class="hint">Di la frase sin lo tachado. Donde dice pausa, calla medio segundo.</p>`, seconds: 0, minSec: 2, ref: s };
+      });
+      return { takes };
+    },
+    evaluate: (rs, b) => {
+      const before = b.takes.reduce((x, t) => x + t.ref.fillers, 0), after = rs.reduce((x, r) => x + nFill(r.a), 0);
+      return { score: clamp(100 - (after / Math.max(1, before)) * 100), metric: { key: 'cambia', value: after, label: 'muletillas al repetir' }, lines: [`Antes: ${before} muletillas en esas frases. Ahora: ${after}.`, after === 0 ? 'Las cambiaste todas por silencios.' : 'Repite las que quedaron: la idea es que el silencio se vuelva automático.'] };
+    },
+  },
+  repite: {
+    name: 'Repite el fragmento', trains: 'Todo', min: 1, needsLast: 'any',
+    desc: 'Grabas de nuevo la frase más floja de tu última toma y comparas el antes y el después.',
+    build: ({ last }) => {
+      if (!last || !last.analysis || !last.analysis.hasWords || !last.analysis.sentences.length) return { error: 'Primero haz una toma de "Hablar libre" con transcripción.' };
+      const a = last.analysis; const s = [...a.sentences].sort((x, y) => (y.fillers * 2 + y.hesit + (y.fin > 1.5 && !y.question ? 1 : 0)) - (x.fillers * 2 + x.hesit + (x.fin > 1.5 && !x.question ? 1 : 0)))[0];
+      return { takes: [{ title: 'Tu frase más floja', html: `<p class="read">${esc(s.text)}</p><p class="hint">Dila otra vez: sin muletillas, con la pausa al final de la idea y bajando el tono al terminar.</p>`, seconds: 0, minSec: 2, ref: s }] };
+    },
+    evaluate: ([r], b) => {
+      const s = b.takes[0].ref, a = r.a; const nf = nFill(a), np = a.pauses.filter((p) => p.kind !== 'entre ideas').length;
+      const lines = [`Muletillas: ${s.fillers} → ${nf}.`, `Pausas de duda: ${s.hesit} → ${np}.`];
+      const fin = a.sentences.length ? a.sentences[a.sentences.length - 1].fin : null;
+      if (fin != null) lines.push(fin < -1 ? 'Terminaste bajando el tono: suena seguro.' : 'Al final el tono no bajó. Prueba cerrar más firme.');
+      return { score: clamp(100 - nf * 25 - np * 15 + (fin != null && fin < -1 ? 10 : 0)), metric: { key: 'repite', value: nf + np, label: 'muletillas y dudas' }, lines };
+    },
+  },
+  palabras: {
+    name: 'Palabras al azar', trains: 'Pensar rápido', min: 1.5,
+    desc: 'Como en el freestyle con palabras: hablas de un tema y cada 10 segundos aparece una palabra que tienes que meter, sin trabarte.',
+    build: () => { const ws = shuffle(PALABRAS).slice(0, 6); return { takes: [{ title: 'Improvisa', html: `<p class="topic">${esc(pick(TEMAS))}</p><p class="word" id="liveword">…</p>`, seconds: 60, words: ws.map((w, i) => ({ at: 5 + i * 10, w })) }] }; },
+    evaluate: ([r], b) => {
+      const a = r.a, ws = b.takes[0].words; let smooth = 0, said = 0;
+      for (const x of ws) {
+        const dud = a.pauses.some((p) => p.at >= x.at && p.at <= x.at + 2.5 && p.len >= 0.6) || a.fillers.some((f) => f.kind === 'relleno' && f.t >= x.at && f.t <= x.at + 2.5);
+        if (!dud) smooth++;
+        if (a.hasWords && a.words.some((w) => w.s >= x.at && w.s <= x.at + 9 && norm(w.w).startsWith(norm(x.w).slice(0, 4)))) said++;
+      }
+      const lines = [`Seguiste sin trabarte en ${smooth} de ${ws.length} palabras.`];
+      if (a.hasWords) lines.push(`Metiste ${said} de ${ws.length} palabras en tu discurso.`);
+      lines.push(`${nFill(a)} muletillas en total.`);
+      return { score: clamp((smooth / ws.length) * 70 + (a.hasWords ? (said / ws.length) * 30 : 30) - nFill(a) * 4), metric: { key: 'palabras', value: smooth, label: 'palabras sin trabarte' }, lines };
+    },
+  },
+  ritmo: {
+    name: 'Lectura con ritmo guía', trains: 'Velocidad', min: 2,
+    desc: 'El texto se ilumina a la velocidad que elijas. Léelo siguiendo la luz y la app mide si mantienes el ritmo.',
+    options: [{ id: 3.6, label: 'Calmado' }, { id: 4.2, label: 'Normal' }, { id: 5, label: 'Ágil' }],
+    build: ({ option = 4.2 }) => {
+      const text = pick(LECTURAS); const ws = text.split(/\s+/); let t = 1.5; const timing = [];
+      for (const w of ws) { const d = syllables(w) / option + (/[.:;]$/.test(w) ? 0.55 : /,$/.test(w) ? 0.25 : 0); timing.push({ w, at: t }); t += d; }
+      return { target: option, takes: [{ title: `Sigue la luz (${option} sílabas por segundo)`, karaoke: timing, text, seconds: Math.ceil(t + 2), mode: 'read' }] };
+    },
+    evaluate: ([r], b) => {
+      const a = r.a, sps = a.rate.sps, diff = sps - b.target;
+      const per = a.sentences.map((s) => s.t1 - s.t0 > 1.5 ? (a.contour ? 1 : 1) : 1); void per;
+      return { score: clamp(100 - Math.abs(diff) * 45), metric: { key: 'ritmo_err', value: +Math.abs(diff).toFixed(2), label: 'desfase de ritmo (síl/s)' },
+        lines: [`Meta: ${b.target} sílabas por segundo. Tú: ${sps.toFixed(1)}.`, Math.abs(diff) < 0.3 ? 'Muy cerca del ritmo. Así se siente esa velocidad.' : diff > 0 ? 'Fuiste más rápido que la luz. Respira en los puntos.' : 'Fuiste más lento que la luz. Une un poco más las palabras.'] };
+    },
+  },
+  pausas: {
+    name: 'Pausas con intención', trains: 'Pausas', min: 1.5,
+    desc: 'Un texto con marcas: | es una pausa corta y || una larga. Haz las pausas en las marcas y en ningún otro lugar.',
+    build: () => { const t = pick(TEXTOS_PAUSAS); return { text: t, takes: [{ title: 'Lee con las pausas', html: `<p class="read">${esc(t).replace(/\/\//g, '<b class="pm">‖</b>').replace(/\//g, '<b class="pm">|</b>')}</p>`, seconds: 0, minSec: 5, mode: 'read' }] }; },
+    evaluate: ([r], b) => {
+      const a = r.a; const marks = (b.text.match(/\/\/?/g) || []).length;
+      if (!a.hasWords) { const got = a.pauses.length; return { score: clamp(100 - Math.abs(got - marks) * 12), metric: { key: 'pausas', value: Math.abs(got - marks), label: 'pausas de más o de menos' }, lines: [`Había ${marks} marcas e hiciste ${got} pausas.`, noWords] }; }
+      // qué palabras del texto llevan pausa después
+      const parts = b.text.split(/\s+/); const markAfter = new Set(); let k = -1;
+      for (const p of parts) { if (/^\/\/?$/.test(p)) markAfter.add(k); else if (norm(p)) k++; }
+      const al = alignWords(b.text, a.words); let hit = 0, extra = 0;
+      for (const o of al.ops) if (o.op !== 'falta' && o.hi != null) {
+        const w = a.words[o.hi]; const pz = a.pauses.find((p) => Math.abs(p.at - w.e) < 0.25);
+        if (o.ri != null && markAfter.has(o.ri)) { if (pz) hit++; } else if (pz && pz.len >= 0.35) extra++;
+      }
+      return { score: clamp((hit / Math.max(1, marks)) * 100 - extra * 10), metric: { key: 'pausas', value: hit, label: 'pausas en su lugar' }, lines: [`Hiciste ${hit} de ${marks} pausas marcadas.`, extra ? `Hubo ${extra} pausas fuera de las marcas.` : 'No hubo pausas fuera de lugar.'] };
+    },
+  },
+  trabalenguas: {
+    name: 'Trabalenguas cronometrados', trains: 'Articulación', min: 1.5,
+    desc: 'El mismo trabalenguas tres veces: normal, rápido y muy rápido, sin trabarte.',
+    build: () => { const t = pick(TRABALENGUAS); return { text: t, takes: ['normal', 'rápido', 'lo más rápido que puedas sin trabarte'].map((v, i) => ({ title: `Vuelta ${i + 1}: ${v}`, html: `<p class="read big">${esc(t)}</p>`, seconds: 0, minSec: 1, mode: 'read' })) }; },
+    evaluate: (rs, b) => {
+      const lines = []; let acc = 0, ok = 0;
+      rs.forEach((r, i) => { const a = r.a; let s = `Vuelta ${i + 1}: ${a.rate.sps.toFixed(1)} síl/s`; if (a.hasWords) { const al = alignWords(b.text, a.words); acc += al.accuracy; s += `, ${Math.round(al.accuracy * 100)} % de palabras claras`; ok++; } lines.push(s + '.'); });
+      const faster = rs[2].a.rate.sps - rs[0].a.rate.sps;
+      lines.push(faster > 0.8 ? 'Aceleraste sin perderte.' : 'Intenta ir más rápido en la última vuelta.');
+      const clar = ok ? acc / ok : 0.8;
+      return { score: clamp(clar * 70 + Math.min(30, faster * 15)), metric: { key: 'trabalenguas', value: +rs[2].a.rate.sps.toFixed(2), label: 'velocidad final (síl/s)' }, lines: ok ? lines : [...lines, noWords] };
+    },
+  },
+  guion: {
+    name: 'Lectura frente al guion', trains: 'Precisión', min: 1.5, needsWords: true,
+    desc: 'Lees un texto y la app te muestra qué palabras cambiaste, saltaste o agregaste.',
+    build: () => { const t = pick(LECTURAS); return { text: t, takes: [{ title: 'Lee en voz alta', html: `<p class="read">${esc(t)}</p>`, seconds: 0, minSec: 5, mode: 'read' }] }; },
+    evaluate: ([r], b) => {
+      if (!r.a.hasWords) return { score: 0, lines: [noWords] };
+      const al = alignWords(b.text, r.a.words); const bad = al.ops.filter((o) => o.op !== 'ok');
+      const list = bad.slice(0, 6).map((o) => o.op === 'cambio' ? `«${o.ref}» → «${o.hyp}»` : o.op === 'falta' ? `faltó «${o.ref}»` : `sobró «${o.hyp}»`);
+      return { score: clamp(al.accuracy * 100), metric: { key: 'guion', value: Math.round(al.accuracy * 100), label: '% de palabras exactas' }, lines: [`${Math.round(al.accuracy * 100)} % de las palabras como en el texto.`, ...(list.length ? [list.join(' · ')] : ['Lo leíste tal cual.']), 'Ojo: a veces es el reconocedor el que se equivoca, sobre todo con el motor rápido.'] };
+    },
+  },
+  intenciones: {
+    name: 'Una frase, cuatro intenciones', trains: 'Tono', min: 2,
+    desc: 'La misma frase como pregunta, como afirmación segura, con entusiasmo y con seriedad. La app mide si tu tono cambia como debe.',
+    build: () => { const f = pick(FRASES_INTENCION); return { takes: INTENCIONES.map((it) => ({ title: it.label, html: `<p class="read big">${esc(f)}${it.id === 'pregunta' ? '?' : '.'}</p><p class="hint">${it.hint}</p>`, seconds: 0, minSec: 1, intent: it.id })) }; },
+    evaluate: (rs) => {
+      const fin = (a) => { const v = a.contour.filter((c) => c[1] != null); if (v.length < 6) return 0; const k = Math.min(6, v.length >> 1); const m = (x) => x.reduce((s, c) => s + c[1], 0) / x.length; return m(v.slice(-k)) - m(v.slice(-2 * k, -k)); };
+      const [q, af, en, se] = rs.map((r) => r.a);
+      const checks = [
+        [fin(q) > 1, 'La pregunta terminó subiendo.', 'La pregunta no subió al final.'],
+        [fin(af) < -0.5, 'La afirmación terminó bajando: suena segura.', 'La afirmación no bajó al final.'],
+        [en.pitch.rangeSt > se.pitch.rangeSt + 1 || en.loud.voiceDb > se.loud.voiceDb + 2, 'El entusiasmo se oyó con más tono o energía.', 'El entusiasmo y la seriedad sonaron parecidos.'],
+        [se.pitch.median <= en.pitch.median, 'La seriedad sonó más grave.', 'La seriedad no sonó más grave que el entusiasmo.'],
+      ];
+      const ok = checks.filter((c) => c[0]).length;
+      return { score: ok * 25, metric: { key: 'intenciones', value: ok, label: 'intenciones logradas de 4' }, lines: checks.map((c) => (c[0] ? '✓ ' + c[1] : '✗ ' + c[2])) };
+    },
+  },
+  clave: {
+    name: 'La palabra clave', trains: 'Énfasis', min: 1.5, needsWords: true,
+    desc: 'En cada frase hay una palabra en mayúsculas. Haz que sobresalga: un poco más fuerte o más alta.',
+    build: () => { const t = pick(TEXTOS_CLAVE); return { text: t, takes: [{ title: 'Resalta las palabras', html: `<p class="read">${esc(t).replace(/\b([A-ZÁÉÍÓÚÑ]{3,})\b/g, '<b class="key">$1</b>')}</p>`, seconds: 0, minSec: 4, mode: 'read' }] }; },
+    evaluate: ([r], b) => {
+      const a = r.a; if (!a.hasWords) return { score: 0, lines: [noWords] };
+      const keys = (b.text.match(/\b[A-ZÁÉÍÓÚÑ]{3,}\b/g) || []).map(norm); let ok = 0; const lines = [];
+      for (const k of keys) {
+        const w = a.words.find((x) => norm(x.w) === k); if (!w) { lines.push(`No encontré «${k}» en lo que dijiste.`); continue; }
+        const inW = a.contour.filter((c) => c[0] >= w.s && c[0] <= w.e && c[1] != null), around = a.contour.filter((c) => c[0] >= w.s - 2 && c[0] <= w.e + 2 && !(c[0] >= w.s && c[0] <= w.e) && c[1] != null);
+        if (!inW.length || !around.length) continue; const m = (x, i) => x.reduce((s, c) => s + c[i], 0) / x.length;
+        const up = m(inW, 1) - m(around, 1), louder = m(inW, 2) - m(around, 2);
+        if (up > 1.2 || louder > 1.5) { ok++; lines.push(`✓ «${k}» sobresalió.`); } else lines.push(`✗ «${k}» sonó igual que el resto.`);
+      }
+      return { score: clamp((ok / Math.max(1, keys.length)) * 100), metric: { key: 'clave', value: ok, label: 'palabras resaltadas' }, lines };
+    },
+  },
+  proyeccion: {
+    name: 'Proyección', trains: 'Volumen', min: 1.5,
+    desc: 'Dos veces el mismo texto: como si la persona estuviera a 1 metro y luego a 5 metros. Más volumen sin gritar y sin que se te apague la voz al final.',
+    build: () => { const t = pick(LECTURAS).split(/(?<=\.)\s/).slice(0, 2).join(' '); return { takes: [{ title: 'A 1 metro', html: `<p class="read">${esc(t)}</p>`, seconds: 0, minSec: 3, mode: 'read' }, { title: 'A 5 metros', html: `<p class="read">${esc(t)}</p><p class="hint">Más aire y más volumen, sin gritar. Sostén la voz hasta la última palabra.</p>`, seconds: 0, minSec: 3, mode: 'read' }] }; },
+    evaluate: ([r1, r2]) => {
+      const up = r2.a.loud.voiceDb - r1.a.loud.voiceDb, pitchUp = r2.a.pitch.median && r1.a.pitch.median ? 12 * Math.log2(r2.a.pitch.median / r1.a.pitch.median) : 0, drop = r2.a.loud.dropAvg;
+      const lines = [`Subiste ${up.toFixed(1)} dB de volumen.`, pitchUp > 4 ? 'El tono subió mucho: eso suena a grito. Usa más aire, no más agudo.' : 'Subiste el volumen sin gritar.', drop < -4 ? `Al final de las frases la voz bajó ${Math.abs(drop).toFixed(0)} dB.` : 'Sostuviste la voz hasta el final.'];
+      return { score: clamp(Math.min(50, up * 10) + (pitchUp > 4 ? 0 : 25) + (drop < -4 ? 0 : 25)), metric: { key: 'proyeccion', value: +up.toFixed(1), label: 'dB de más a 5 metros' }, lines };
+    },
+  },
+  vocal: {
+    name: 'Vocal sostenida', trains: 'Aire y estabilidad', min: 1,
+    desc: 'Respira hondo y di "aaa" lo más largo y parejo que puedas. Mide cuánto aire te dura y qué tan estable es tu voz.',
+    build: () => ({ takes: [{ title: 'Di "aaaaa"', html: '<p class="read big">aaaaaaaa…</p><p class="hint">Mismo tono y mismo volumen todo el tiempo. Detén cuando se te acabe el aire.</p>', seconds: 40, minSec: 2, noAsr: true }] }),
+    evaluate: ([r]) => {
+      const c = r.a.contour.filter((x) => x[1] != null); const dur = c.length * 0.05;
+      const mid = c.slice(Math.floor(c.length * 0.15), Math.ceil(c.length * 0.85));
+      const m = (i) => mid.reduce((s, x) => s + x[i], 0) / Math.max(1, mid.length);
+      const sdP = Math.sqrt(mid.reduce((s, x) => s + (x[1] - m(1)) ** 2, 0) / Math.max(1, mid.length));
+      const sdL = Math.sqrt(mid.reduce((s, x) => s + (x[2] - m(2)) ** 2, 0) / Math.max(1, mid.length));
+      return { score: clamp(Math.min(50, dur * 3) + Math.max(0, 25 - sdP * 25) + Math.max(0, 25 - sdL * 5)), metric: { key: 'vocal_s', value: +dur.toFixed(1), label: 'segundos de aire' }, lines: [`Te duró el aire ${dur.toFixed(1)} segundos.`, `Variación del tono: ${(sdP * 100).toFixed(0)} centésimas de semitono${sdP < 0.3 ? ', muy estable' : sdP < 0.7 ? ', estable' : ', con temblor'}.`, `Variación del volumen: ${sdL.toFixed(1)} dB${sdL < 2 ? ', muy pareja' : ''}.`] };
+    },
+  },
+  escucha: {
+    name: 'Escucha y repite', trains: 'Ritmo y entonación', min: 2,
+    desc: 'El teléfono te lee tu texto limpio (o una lectura) y tú lo repites imitando el ritmo y las pausas.',
+    build: ({ last }) => { const t = last && last.analysis && last.analysis.clean && last.analysis.clean.split(/\s+/).length > 12 ? last.analysis.clean.split(/(?<=[.?!])\s/).slice(0, 3).join(' ') : pick(LECTURAS); return { text: t, takes: [{ title: 'Escucha y luego repite', html: `<p class="read">${esc(t)}</p>`, speakFirst: t, seconds: 0, minSec: 3, mode: 'read' }] }; },
+    evaluate: ([r], b) => { const a = r.a; const lines = [`${nFill(a)} muletillas y ${a.pauses.filter((p) => p.kind !== 'entre ideas').length} pausas de duda.`, `Variedad de tono: ${a.pitch.sdSt.toFixed(1)} semitonos.`]; let acc = 1; if (a.hasWords) { acc = alignWords(b.text, a.words).accuracy; lines.push(`${Math.round(acc * 100)} % del texto igual.`); } return { score: clamp(acc * 60 + Math.min(40, a.pitch.sdSt * 12) - nFill(a) * 10), metric: { key: 'escucha', value: +a.pitch.sdSt.toFixed(1), label: 'variedad de tono' }, lines }; },
+  },
+  prep: {
+    name: 'Improvisación con estructura', trains: 'Claridad', min: 1.5,
+    desc: 'Un tema y un minuto con cuatro partes que cambian en pantalla: idea, razón, ejemplo y cierre.',
+    build: () => { let at = 0; const seg = PREP.map((p) => { const x = { at, ...p }; at += p.s; return x; }); return { takes: [{ title: 'Idea, razón, ejemplo, cierre', html: `<p class="topic">${esc(pick(TEMAS))}</p><p class="word" id="liveword"></p>`, seconds: at, prep: seg }] }; },
+    evaluate: ([r], b) => {
+      const a = r.a, seg = b.takes[0].prep; const parts = seg.map((p) => { const t0 = p.at, t1 = p.at + p.s; const talk = a.words.length ? a.words.filter((w) => w.s >= t0 && w.s < t1).length : null; return { k: p.k, talk }; });
+      const empty = a.hasWords ? parts.filter((p) => p.talk < 3).map((p) => p.k) : [];
+      return { score: clamp(100 - nFill(a) * 8 - a.perMin.pausasDuda * 3 - empty.length * 15), metric: { key: 'prep', value: nFill(a), label: 'muletillas' }, lines: [empty.length ? `Te quedaste corto en: ${empty.join(', ')}.` : 'Llenaste las cuatro partes.', `${nFill(a)} muletillas y ${a.pauses.filter((p) => p.kind !== 'entre ideas').length} pausas de duda.`, 'Si quieres saber si la estructura quedó clara, puedes pedirle una revisión corta a Claude desde el informe.'] };
+    },
+  },
+  simulacion: {
+    name: 'Simulación con preguntas', trains: 'Responder bajo presión', min: 3,
+    desc: 'El teléfono te hace preguntas en voz alta y tú respondes. Mide cuánto tardas en empezar y qué tan fluido respondes.',
+    options: [{ id: 'entrevista', label: 'Entrevista' }, { id: 'exposicion', label: 'Exposición' }, { id: 'opinion', label: 'Defender opinión' }, { id: 'cotidiano', label: 'Cotidiano' }, { id: 'propias', label: 'Mis preguntas' }],
+    build: ({ option = 'entrevista', ownQuestions = [] }) => { const pool = option === 'propias' && ownQuestions.length ? ownQuestions : PREGUNTAS[option] || PREGUNTAS.entrevista; const qs = shuffle(pool).slice(0, 3); return { takes: qs.map((q, i) => ({ title: `Pregunta ${i + 1} de 3`, html: `<p class="topic">${esc(q)}</p><p class="hint">Responde en unos 45 segundos.</p>`, speakFirst: q, seconds: 45, minSec: 5 })) }; },
+    evaluate: (rs) => {
+      const lat = rs.map((r) => (r.a.words.length ? r.a.words[0].s : r.a.talkDur ? 0.5 : 0)); const avgLat = lat.reduce((x, y) => x + y, 0) / lat.length;
+      const nf = rs.reduce((x, r) => x + nFill(r.a), 0), dud = rs.reduce((x, r) => x + r.a.pauses.filter((p) => p.kind !== 'entre ideas').length, 0);
+      return { score: clamp(100 - nf * 6 - dud * 3 - Math.max(0, avgLat - 1.5) * 10), metric: { key: 'sim_lat', value: +avgLat.toFixed(1), label: 's para empezar a responder' }, lines: [`Tardaste en promedio ${avgLat.toFixed(1)} s en empezar a responder.`, `${nf} muletillas y ${dud} pausas de duda en las tres respuestas.`, avgLat > 3 ? 'Para ganar tiempo sin "eh", repite la pregunta con tus palabras antes de responder.' : 'Empezaste rápido y con seguridad.'] };
+    },
+  },
+};
+
+export const dailyPlan = (weakKey) => {
+  const map = { fluidez: 'minuto', pausas: 'pausas', ritmo: 'ritmo', tono: 'intenciones', volumen: 'proyeccion', estiradas: 'cambia' };
+  return ['vocal', map[weakKey] || 'minuto', 'libre'];
+};

@@ -1,0 +1,34 @@
+{
+  "name": "coach",
+  "version": "1.0.0",
+  "description": "Coach de oratoria",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/igaviria0001-ops/coach.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/igaviria0001-ops/coach/issues"
+  },
+  "homepage": "https://github.com/igaviria0001-ops/coach#readme",
+  "type": "module",
+  "private": "true",
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@wllama/wllama": "^4.1.0",
+    "esbuild": "^0.28.2",
+    "parakeet.js": "^1.4.4",
+    "pitchy": "^4.1.0",
+    "vosk-browser": "^0.0.8"
+  },
+  "devDependencies": {
+    "wavefile": "^11.0.0"
+  }
+}
