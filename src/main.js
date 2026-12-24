@@ -267,7 +267,7 @@ async function analyzeTake(pcm, take, force, title = 'Analizando tu voz') {
   if (eng !== 'none') {
     busyStage('asr', 0);
     try { tr = await transcribe(eng, pcm, { onStatus: (m) => busyStage('asr', 0, m), onProgress: (p) => busyStage('asr', p) }); }
-    catch (err) { console.error(err); toast('No pude pasar la voz a texto; analizo solo el sonido.', 4000); tr = { words: [], punct: false, engine: 'none' }; }
+    catch (err) { console.error(err); trailStep('error: ' + String(err && err.message || err).slice(0, 120), {}); toast('No pude pasar la voz a texto; analizo solo el sonido.', 4000); tr = { words: [], punct: false, engine: 'none' }; }
   }
   busyStage('voz', 0.2, 'Midiendo ritmo, pausas y tono…');
   await new Promise((r) => setTimeout(r, 30));
