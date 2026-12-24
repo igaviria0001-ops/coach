@@ -160,6 +160,9 @@ async function whisperSplit(pcm16k, onProgress, onStatus) {
     const len = (cuts[c + 1] - cuts[c]) / 16000; const t0 = performance.now();
     const tk = tickFor(ee, len, (f) => onProgress && onProgress(E * (c + f) / n));
     try { encs.push(await encChunk(pcm16k.subarray(cuts[c], cuts[c + 1]))); } finally { clearInterval(tk); }
+    // medido: la 1ª pasada del codificador no pide memoria extra, pero la 2ª en el mismo trabajador pide ~1.400 MB.
+    // Por eso cada trozo usa un trabajador nuevo (recargar el codificador tarda unos segundos y la memoria queda en ~200 MB).
+    if (c < n - 1) release();
     if (c > 0 || n === 1) ee = Math.round(ee * 0.4 + (performance.now() - t0) * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
     onProgress && onProgress(E * (c + 1) / n);
   }
