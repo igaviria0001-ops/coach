@@ -218,7 +218,7 @@ async function beginTake() {
     const box = document.createElement('div'); box.innerHTML = t.html || ''; const tp = box.querySelector('.topic');
     const say = t.speakFirst || (tp ? tp.textContent : box.textContent).trim();
     if ('speechSynthesis' in window && say) {
-      await new Promise((res) => { const u = new SpeechSynthesisUtterance(say); u.lang = 'es'; const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v; u.rate = 1.05; u.onstart = show; u.onend = res; u.onerror = res; speechSynthesis.cancel(); speechSynthesis.speak(u); setTimeout(show, 900); setTimeout(res, 20000); });
+      await new Promise((res) => { const u = new SpeechSynthesisUtterance(say); u.lang = 'es'; const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v; u.rate = 1.05; u.onstart = show; u.onend = res; u.onerror = res; speechSynthesis.cancel(); speechSynthesis.speak(u); setTimeout(show, 900); setTimeout(res, Math.min(12000, 1800 + say.length * 85)); }); // por si el teléfono no avisa que terminó de hablar
     }
     show();
     for (let k = 3; k >= 1; k--) { if (!current || !current.reveal) return; hint.textContent = `Piensa… ${k}`; await new Promise((r) => setTimeout(r, 1000)); }
@@ -241,7 +241,7 @@ async function beginTake() {
     if (pctx) { pctx.clearRect(0, 0, 160, 36); pctx.strokeStyle = getComputedStyle(document.body).getPropertyValue('--accent'); pctx.lineWidth = 2; pctx.beginPath(); let started = false; pitchHist.forEach((hz, k) => { if (!hz) { started = false; return; } const y = 36 - Math.max(2, Math.min(34, (12 * Math.log2(hz / 70)) * 1.3)); const x = k * 2; if (!started) { pctx.moveTo(x, y); started = true; } else pctx.lineTo(x, y); }); pctx.stroke(); }
     onTick(d.t);
   } });
-  try { await rec.start(); } catch (err) { toast(err && err.name === 'NotAllowedError' ? 'Necesito permiso para usar el micrófono.' : 'No pude abrir el micrófono.'); return; }
+  try { await rec.start(); } catch (err) { hint.textContent = 'Toca para grabar'; toast(err && err.name === 'NotAllowedError' ? 'Necesito permiso para usar el micrófono.' : 'No pude abrir el micrófono.'); return; }
   current.rec = rec; current.busy = true; $('#meters').hidden = false; btn.classList.add('on'); hint.textContent = 'Toca para terminar';
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { current.wake = l; }).catch(() => {});
 }
