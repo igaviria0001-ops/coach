@@ -2,7 +2,7 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize } from './asr.js';
+import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize, checkCrash } from './asr.js';
 import * as ML from './ml.js';
 const { onMem } = ML;
 import { EXERCISES, CATEGORIES } from './exercises.js';
@@ -104,6 +104,7 @@ function home() {
     <div class="badges">${installBtn()}<span class="badge">${icon('fire')} ${streak()}</span><span class="badge">${icon('clock')} ${today.toFixed(0)}/${S.minutesGoal} min</span></div></header>
   ${last ? `<section class="card hero2">${orb(avg.general, 118, 'nivel')}<div><h2>${avg.general >= 80 ? 'Vas muy bien' : avg.general >= 65 ? 'Vas mejorando' : 'Estás construyendo tu base'}</h2><p class="sub">Promedio de tus últimas ${Math.min(5, L.length)} tomas.</p><div class="minis">${minis}</div></div></section>`
     : `<section class="card"><h2>Tu entrenador de voz, en tu teléfono</h2><p class="sub">Grabas, la app escucha cómo hablas (muletillas, ritmo, tono, vocabulario, coherencia) y te dice qué mejorar con los momentos exactos para escucharlo. Todo queda en tu equipo.</p></section>`}
+  ${localStorage.getItem('mem-fallback') === '1' ? `<section class="card"><h3>${icon('shield')} Ajusté el motor a tu celular</h3><p class="hint">El navegador cerró la app dos veces por falta de memoria mientras escuchaba. Ahora uso la versión liviana del Equilibrado, que gasta menos de la mitad. Entiende un poco menos; puedes volver a la completa en Ajustes.</p><button class="btn ghost" data-act="okfallback">Entendido</button></section>` : ''}
   ${store.pendingMeta() ? `<section class="card warn"><h3>${icon('wave')} Tu última toma quedó guardada</h3><p class="hint">${(() => { const m = store.pendingMeta(); return m && m.built && m.n < m.built.takes.length ? 'Tu entrenamiento quedó a medias, pero lo que grabaste está a salvo. Sigue desde la toma que falta.' : 'El análisis no alcanzó a terminar, pero tu grabación está a salvo.'; })()}</p><div class="row2"><button class="btn primary" data-act="resume">Analizarla ahora</button><button class="btn ghost" data-act="dropPending">Descartarla</button></div></section>` : ''}
   ${!appReady() && engineNow() !== 'none' && engineNow() !== 'vosk' ? `<a class="card today" href="#preparar" style="text-decoration:none"><span class="ic">${icon('upload')}</span><span><b>Prepara la app (recomendado)</b><span class="t">Descarga los modelos una vez, con wifi: análisis más rápidos y sin errores.</span></span></a>` : ''}
   <button class="mic" data-go="ex:libre"><span class="orb-s">${icon('mic')}</span><span><b>Hablar libre</b><span class="t">Un tema nuevo cada vez, o el tuyo. Tu informe completo.</span></span></button>
@@ -440,7 +441,7 @@ function settingsView() {
   ${standalone() ? '' : `<section class="card"><h3>${icon('upload')} Instalar la app</h3><p class="hint">Queda en tu pantalla de inicio, abre como una app y funciona sin internet.</p><button class="btn primary wide" data-act="install">Instalar</button></section>`}
   <section class="card"><h3>Pasar la voz a texto</h3>
     ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
-    <p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
+    ${whSize() === 'base' ? `<p class="hint">${icon('shield')} En este celular el Equilibrado usa su versión liviana (Whisper base), porque la completa se quedó sin memoria. <button class="btn ghost" data-act="whfull">Volver a la completa</button></p>` : ''}<p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
     <div class="row2"><a class="btn primary" href="#preparar">${icon('upload')} Descargar modelos</a><button class="btn" data-act="lab">Probar con mi voz</button></div></section>
   <section class="card"><h3>Aviso de "eh" mientras hablas</h3>
     ${[['off', 'Apagado (recomendado al empezar)'], ['vibrate', 'Vibración suave'], ['sound', 'Sonido corto']].map(([k, n]) => `<label class="radio"><input type="radio" name="live" value="${k}" ${S.liveFiller === k ? 'checked' : ''}><span><b>${n}</b></span></label>`).join('')}
@@ -534,6 +535,8 @@ document.addEventListener('click', async (ev) => {
   if (a === 'install') { doInstall(); return; }
   if (a === 'resume') { resumePending(); return; }
   if (a === 'prepgo') { runPrepare(); return; }
+  if (a === 'okfallback') { localStorage.removeItem('mem-fallback'); home(); return; }
+  if (a === 'whfull') { localStorage.setItem('wh-size', 'small'); localStorage.removeItem('mem-crash'); localStorage.removeItem('mem-fallback'); applyMlCfg(); toast('Listo: vuelvo al Equilibrado completo.'); settingsView(); return; }
   if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
@@ -566,4 +569,4 @@ document.addEventListener('input', (ev) => { if (ev.target.id === 'goal') $('#go
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 // Al abrir: si quedó una toma sin analizar (por ejemplo, porque el navegador se cerró), se muestra en el inicio
-(async () => { await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();
+(async () => { checkCrash(); await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();

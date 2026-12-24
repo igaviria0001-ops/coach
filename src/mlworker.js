@@ -54,7 +54,7 @@ self.onmessage = async (ev) => {
     if (cmd === 'asr') {
       const m = await load('whisper', id); const t0 = performance.now();
       const r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: cfg.ts === 'seg' ? true : 'word' });
-      tick(); postMessage({ id, type: 'done', chunks: r.chunks || [], ms: performance.now() - t0, peak });
+      tick(); postMessage({ id, type: 'done', chunks: r.chunks || [], seg: cfg.ts === 'seg', ms: performance.now() - t0, peak });
       return;
     }
     if (cmd === 'embed') {

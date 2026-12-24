@@ -5,6 +5,7 @@
 //  - Preciso (Parakeet v3, ~700 MB, se baja una vez): casi perfecto en español, con puntuación y con los "eh". Mejor en computador.
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
+import { segWords } from './segwords.js';
 import { preload, asrChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
 export const ENGINES = {
@@ -17,8 +18,22 @@ export const ENGINES = {
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || localStorage.getItem('force-phone') === '1';
 // Tamaño del Whisper: small (Equilibrado) o base (Ligero, la mitad de memoria) en celulares que se quedaron sin memoria
 export const whSize = () => { const v = localStorage.getItem('wh-size'); return v === 'base' || v === 'q4' ? v : 'small'; };
-export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: localStorage.getItem('ml-ts') || '' });
+export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: tsMode() });
+// Tiempos por palabra con las atenciones de Whisper cuestan ~1.300 MB extra: en el celular (o equipos con poca memoria)
+// Whisper da frases con su tiempo y la app ubica cada palabra dentro de la frase según dónde suena la voz.
+export const tsMode = () => localStorage.getItem('ml-ts') || ((isPhone() || (navigator.deviceMemory || 4) < 8) ? 'seg' : 'word');
 applyMlCfg();
+// Marca mientras Whisper trabaja: si al abrir de nuevo la marca sigue ahí con la app en pantalla, el navegador la cerró por memoria.
+export function busyMark(on) { try { if (on) localStorage.setItem('asr-busy', JSON.stringify({ wh: whSize(), ts: tsMode(), t: Date.now(), hidden: document.visibilityState === 'hidden' })); else localStorage.removeItem('asr-busy'); } catch (e) { void e; } }
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { try { const b = JSON.parse(localStorage.getItem('asr-busy') || 'null'); if (b && document.visibilityState === 'hidden') { b.hidden = true; localStorage.setItem('asr-busy', JSON.stringify(b)); } } catch (e) { void e; } });
+// Al abrir: ¿se cerró la última vez mientras escuchaba? A la segunda vez, el celular pasa al Whisper liviano.
+export function checkCrash() {
+  let b = null; try { b = JSON.parse(localStorage.getItem('asr-busy') || 'null'); localStorage.removeItem('asr-busy'); } catch (e) { return null; }
+  if (!b || b.hidden || Date.now() - b.t > 36e5) return null;
+  const n = (+localStorage.getItem('mem-crash') || 0) + 1; localStorage.setItem('mem-crash', String(n));
+  if (n >= 2 && b.wh === 'small' && isPhone()) { localStorage.setItem('wh-size', 'base'); localStorage.setItem('mem-fallback', '1'); applyMlCfg(); return 'fallback'; }
+  return 'crash';
+}
 // Recomendado según el equipo: Equilibrado en el celular; en un computador con memoria de sobra, el Preciso.
 export function autoEngine() {
   const mem = navigator.deviceMemory || 4;
@@ -141,7 +156,8 @@ async function whisperWorker(pcm16k, onProgress) {
     const expect = est * (0.55 + 0.45 * Math.min(1, len / 25));
     const tick = setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); onProgress && onProgress((c + Math.min(0.97, f)) / n); }, 150);
     let r; try { r = await asrChunk(pcm16k.subarray(cuts[c], cuts[c + 1])); } finally { clearInterval(tick); }
-    for (const ch of r.chunks || []) { const t = (ch.text || '').trim(); if (!t) continue; const a = ch.timestamp[0] ?? 0, b = ch.timestamp[1] ?? a + 0.3; words.push({ w: t, start: a + off, end: Math.max(a + 0.05, b) + off }); }
+    if (r.seg) words.push(...segWords(r.chunks || [], pcm16k.subarray(cuts[c], cuts[c + 1]), off));
+    else for (const ch of r.chunks || []) { const t = (ch.text || '').trim(); if (!t) continue; const a = ch.timestamp[0] ?? 0, b = ch.timestamp[1] ?? a + 0.3; words.push({ w: t, start: a + off, end: Math.max(a + 0.05, b) + off }); }
     const took = performance.now() - t0; est = Math.round(est * 0.4 + took * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
     try { localStorage.setItem('wh-ms', String(est)); } catch (e) { void e; }
     onProgress && onProgress((c + 1) / n);
@@ -180,10 +196,12 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
       onDownload((pct) => onStatus && onStatus(`Descargando el motor equilibrado (solo esta vez): ${pct} %`));
       await preload('whisper'); onDownload(null);
       onStatus && onStatus('Escuchando lo que dijiste…');
+      busyMark(true);
       const words = await whisperWorker(pcm16k, onProgress);
+      busyMark(false);
       if (isPhone()) release(); // en el celular se libera Whisper antes del analizador de sentido
       return { words, engine, punct: true, ms: performance.now() - t0 };
-    } catch (e) { console.warn('Trabajador de Whisper falló', e); onDownload(null); release(); if (isPhone()) throw e; }
+    } catch (e) { busyMark(false); console.warn('Trabajador de Whisper falló', e); onDownload(null); release(); if (isPhone()) throw e; }
   }
   if (engine === 'whisper') {
     const m = await loadWhisper(onStatus); onStatus && onStatus('Escuchando lo que dijiste…');

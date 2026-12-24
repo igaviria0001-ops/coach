@@ -2,6 +2,7 @@
 import assert from 'assert';
 import { findFillers, cleanText } from '../src/fillers.js';
 import { alignWords, syllables } from '../src/align.js';
+import { segWords } from '../src/segwords.js';
 import { analyze } from '../src/analysis.js';
 import { scores, feedback } from '../src/score.js';
 
@@ -70,3 +71,16 @@ assert.ok(sc.general >= 0 && sc.general <= 100 && fb.best && fb.best.text);
   const T = new Set(); for (let i = 0; i < 300; i++) T.add(freshTopic()); assert.ok(T.size > 250 && topicCount() > 2500, 'variedad de temas ' + T.size + ' ' + topicCount());
 }
 console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllables, med: a.pitch.median, pausas: a.pauses.length, sc }));
+
+// Palabras dentro de una frase: la pausa larga (silencio de 0.8 s) debe caer entre las palabras correctas
+{
+  const SR = 16000; const seg = (s) => Math.round(s * SR); const p = new Float32Array(seg(4));
+  const burst = (a, b) => { for (let i = seg(a); i < seg(b); i++) p[i] = 0.3 * Math.sin(i * 0.05); };
+  burst(0.2, 1.2); burst(2.0, 3.0);
+  const w = segWords([{ text: ' hola amigo mío buenas tardes', timestamp: [0, 3.2] }], p, 10);
+  assert.strictEqual(w.length, 5);
+  const gapAfter = w.findIndex((x, i) => i < w.length - 1 && w[i + 1].start - x.end > 0.5);
+  assert.ok(gapAfter >= 1 && gapAfter <= 2, 'pausa entre palabras: ' + JSON.stringify(w));
+  assert.ok(Math.abs(w[0].start - 10.2) < 0.05 && Math.abs(w[4].end - 13.0) < 0.05, 'bordes: ' + JSON.stringify(w));
+}
+console.log('ok: palabras dentro de frases');
