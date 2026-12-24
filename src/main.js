@@ -355,7 +355,8 @@ function retxCard(a) {
   const btns = others.map((k) => `<button class="btn${a.asrDoubt && k === 'whisper' ? ' primary' : ''}" data-retx="${k}">${esc(ENGINES[k].name)}</button>`).join('');
   if (a.asrDoubt) return `<section class="card warn"><h3>Puede que no te haya entendido bien</h3><p>El reconocedor rápido dudó en muchas palabras, así que las muletillas y el texto pueden estar mal. Vuelve a pasar esta misma toma a texto con otro motor: tus medidas de ritmo, tono y volumen no cambian.</p><div class="row2">${btns}</div></section>`;
   if (a.engine === 'vosk') return `<section class="card warn"><h3>¿El texto es lo que dijiste?</h3><p>Esta toma la pasó a texto el reconocedor rápido, que se equivoca seguido con el micrófono del celular o al hablar natural. Si ves palabras raras, pásala con el Equilibrado: tus medidas de ritmo, tono y volumen no cambian.</p><div class="row2">${btns.replace('class="btn" data-retx="whisper"', 'class="btn primary" data-retx="whisper"')}</div></section>`;
-  return `<details class="card retx"><summary>¿El texto no es lo que dijiste? Pásalo a texto con otro motor</summary><div class="row2">${btns}</div></details>`;
+  const same = a.engine && ENGINES[a.engine] ? `<button class="btn" data-retx="${a.engine}">${icon('shuffle')} Recalcular con el mismo motor (${esc(ENGINES[a.engine].name)})</button><p class="hint">Vuelve a pasar esta toma a texto y rehace todo el informe con la versión actual de la app. Sirve para revisar una toma vieja después de una actualización.</p>` : '';
+  return `<details class="card retx"><summary>Recalcular esta toma o pasarla a texto con otro motor</summary>${same}<p class="lbl">Con otro motor</p><div class="row2">${btns}</div></details>`;
 }
 async function retranscribe(id, eng) {
   const s = sessions.find((x) => x.id === id) || await store.getSession(id); const blob = await store.getAudio(id); if (!s || !blob) return;
@@ -394,7 +395,8 @@ async function sessionView(id) {
   const exLine = s.ex ? `<section class="card"><h3>${icon('train')} Nota del reto ${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Entrenamiento')}: ${s.ex.score}/100</h3><p class="hint">Mide solo lo que pedía el reto. La nota grande de arriba mide cómo hablaste en general.</p><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
   const actions = `<div class="row2"><button class="btn" data-go="ex:repite:${id}" ${a.hasWords ? '' : 'disabled'}>Repetir mi frase más floja</button><button class="btn" data-go="ex:libre">${icon('mic')} Otra toma</button></div>`;
   const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions, prevAvg: recentAvg(5, id) });
-  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">${icon('back')} Inicio</a><p class="sub" style="margin:0">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : s.kind === 'archivo' ? ' · audio importado' : ''}</p></header>
+  const dlName = `coach-${new Date(s.date).toISOString().slice(0, 16).replace(/[-:T]/g, '')}-${(s.kind || 'toma').replace(/[^a-z0-9]/gi, '')}.wav`;
+  app.innerHTML = `<header class="bar"><a href="#inicio" class="back">${icon('back')} Inicio</a><p class="sub" style="margin:0">${fmtDate(s.date)} · ${Math.round(a.talkDur)} s${s.ex ? ' · ' + esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : '') : s.kind === 'archivo' ? ' · audio importado' : ''}${blob ? ` · <a class="dl" href="${aurl}" download="${dlName}">Descargar audio</a>` : ''}</p></header>
   <div id="rep">${html}</div>
   <div class="row2"><button class="btn primary" data-go="ex:libre">${icon('mic')} Otra toma</button><button class="btn ghost" data-del="${id}">Borrar esta toma</button></div>`;
   const root = $('#rep');
