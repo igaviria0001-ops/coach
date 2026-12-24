@@ -16,8 +16,8 @@ export const ENGINES = {
 
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || localStorage.getItem('force-phone') === '1';
 // Tamaño del Whisper: small (Equilibrado) o base (Ligero, la mitad de memoria) en celulares que se quedaron sin memoria
-export const whSize = () => (localStorage.getItem('wh-size') === 'base' ? 'base' : 'small');
-export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1' });
+export const whSize = () => { const v = localStorage.getItem('wh-size'); return v === 'base' || v === 'q4' ? v : 'small'; };
+export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: localStorage.getItem('ml-ts') || '' });
 applyMlCfg();
 // Recomendado según el equipo: Equilibrado en el celular; en un computador con memoria de sobra, el Preciso.
 export function autoEngine() {

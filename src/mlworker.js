@@ -18,11 +18,11 @@ function setup(b, c) {
   env.backends.onnx.wasm.numThreads = cfg.threads || (self.crossOriginIsolated ? Math.max(1, Math.min(4, hc - 1)) : 1);
 }
 
-const WH = () => (cfg.wh === 'base' ? 'Xenova/whisper-base' : 'Xenova/whisper-small');
-const FILES = { whisper: [null, ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
+const WH = () => (cfg.wh === 'base' ? 'Xenova/whisper-base' : cfg.wh === 'q4' ? 'onnx-community/whisper-small' : 'Xenova/whisper-small');
+const FILES = { whisper: [null, null], sem: ['Xenova/paraphrase-multilingual-MiniLM-L12-v2', ['onnx/model_quantized.onnx']] };
 // ¿Ya está guardado en el equipo? Así nunca se muestra "descargando" cuando solo se está leyendo del disco.
 async function cached(kind) {
-  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [n0, files] = FILES[kind]; const name = n0 || WH(); for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`, { ignoreVary: true, ignoreSearch: true }))) return false; return true; } catch (e) { return false; }
+  try { const c = await caches.open(env.cacheKey || 'transformers-cache'); const [n0, f0] = FILES[kind]; const name = n0 || WH(); const files = f0 || (cfg.wh === 'q4' ? ['onnx/encoder_model_q4.onnx', 'onnx/decoder_model_merged_q4.onnx'] : ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx']); for (const f of files) if (!(await c.match(`https://huggingface.co/${name}/resolve/main/${f}`, { ignoreVary: true, ignoreSearch: true }))) return false; return true; } catch (e) { return false; }
 }
 async function load(kind, id) {
   if (models[kind]) return models[kind];
@@ -39,7 +39,7 @@ async function load(kind, id) {
   if (cfg.noprepack) session_options.extra = { session: { disable_prepacking: '1' } };
   if (!Object.keys(session_options).length) session_options = undefined;
   const opts = kind === 'whisper'
-    ? { dtype: { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback, session_options }
+    ? { dtype: cfg.wh === 'q4' ? { encoder_model: 'q4', decoder_model_merged: 'q4' } : { encoder_model: 'q8', decoder_model_merged: 'q8' }, device: 'wasm', progress_callback, session_options }
     : { dtype: 'q8', device: 'wasm', progress_callback, session_options };
   const name = kind === 'whisper' ? WH() : 'Xenova/paraphrase-multilingual-MiniLM-L12-v2';
   const task = kind === 'whisper' ? 'automatic-speech-recognition' : 'feature-extraction';
@@ -53,7 +53,7 @@ self.onmessage = async (ev) => {
     if (cmd === 'load') { await load(ev.data.kind, id); tick(); postMessage({ type: 'mem', now: wasmBytes(), peak, load: peak }); postMessage({ id, type: 'done', threads: env.backends.onnx.wasm.numThreads }); return; }
     if (cmd === 'asr') {
       const m = await load('whisper', id); const t0 = performance.now();
-      const r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: 'word' });
+      const r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: cfg.ts === 'seg' ? true : 'word' });
       tick(); postMessage({ id, type: 'done', chunks: r.chunks || [], ms: performance.now() - t0, peak });
       return;
     }
