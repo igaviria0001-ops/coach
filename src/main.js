@@ -4,6 +4,7 @@ import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
 import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize, checkCrash } from './asr.js';
 import * as ML from './ml.js';
+import { deviceInfo, trailStart, trailStep, trailEnd, lastTrail, totalMem } from './diag.js';
 const { onMem } = ML;
 import { EXERCISES, CATEGORIES } from './exercises.js';
 import { CATALOG } from './fillers.js';
@@ -26,8 +27,17 @@ let S = store.settings();
 if (!S.v2) { S.engine = 'auto'; S.askedWh = false; S.v2 = true; store.saveSettings(S); }
 let sessions = [];
 // Diagnóstico (solo para pruebas): ?diag=1 muestra la memoria de los modelos; ?phone=1 simula un celular; ?wh=base usa el Whisper liviano
-{ const q = new URLSearchParams(location.search); for (const [k, ls] of [['diag', 'diag'], ['phone', 'force-phone']]) if (q.has(k)) { if (q.get(k) === '1') localStorage.setItem(ls, '1'); else localStorage.removeItem(ls); } if (q.has('wh')) localStorage.setItem('wh-size', ['base', 'q4'].includes(q.get('wh')) ? q.get('wh') : 'small'); if (q.has('ts')) { if (q.get('ts')) localStorage.setItem('ml-ts', q.get('ts')); else localStorage.removeItem('ml-ts'); } if (q.has('opt')) { if (q.get('opt')) localStorage.setItem('ml-opt', q.get('opt')); else localStorage.removeItem('ml-opt'); } if (q.has('noprepack')) { if (q.get('noprepack') === '1') localStorage.setItem('ml-noprepack', '1'); else localStorage.removeItem('ml-noprepack'); } applyMlCfg(); }
-if (localStorage.getItem('diag') === '1') { onMem((now, peak) => { let d = document.getElementById('diag'); if (!d) { d = document.createElement('div'); d.id = 'diag'; d.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;background:#000c;color:#0f0;font:12px monospace;padding:4px 6px;border-radius:6px'; document.body.appendChild(d); } d.textContent = `wasm ${Math.round(now / 1048576)} MB · pico ${Math.round(peak / 1048576)} MB · carga ${Math.round(ML.memLoad / 1048576)} · ${whSize()} · ${isPhone() ? 'cel' : 'pc'} · ${localStorage.getItem('ml-opt') || 'all'}${localStorage.getItem('ml-noprepack') ? ' · noprepack' : ''}${localStorage.getItem('ml-ts') ? ' · ts ' + localStorage.getItem('ml-ts') : ''}`; localStorage.setItem('diag-peak', String(Math.round(peak / 1048576))); }); }
+{ const q = new URLSearchParams(location.search); for (const [k, ls] of [['diag', 'diag'], ['phone', 'force-phone']]) if (q.has(k)) { if (q.get(k) === '1') localStorage.setItem(ls, '1'); else localStorage.removeItem(ls); } if (q.has('wh')) localStorage.setItem('wh-size', ['base', 'q4'].includes(q.get('wh')) ? q.get('wh') : 'small'); if (q.has('split')) { if (q.get('split')) localStorage.setItem('ml-split', q.get('split')); else localStorage.removeItem('ml-split'); } if (q.has('ts')) { if (q.get('ts')) localStorage.setItem('ml-ts', q.get('ts')); else localStorage.removeItem('ml-ts'); } if (q.has('opt')) { if (q.get('opt')) localStorage.setItem('ml-opt', q.get('opt')); else localStorage.removeItem('ml-opt'); } if (q.has('noprepack')) { if (q.get('noprepack') === '1') localStorage.setItem('ml-noprepack', '1'); else localStorage.removeItem('ml-noprepack'); } applyMlCfg(); }
+const MB = (b) => Math.round((b || 0) / 1048576);
+let memTot = 0, memTotPeak = 0, curStage = '';
+onMem((now, peak) => {
+  trailStep(curStage, { wasm: MB(now), pico: MB(peak), total: MB(memTot) });
+  if (localStorage.getItem('diag') !== '1') return;
+  let d = document.getElementById('diag'); if (!d) { d = document.createElement('div'); d.id = 'diag'; d.style.cssText = 'position:fixed;left:6px;top:6px;z-index:99;background:#000c;color:#0f0;font:12px monospace;padding:4px 6px;border-radius:6px'; document.body.appendChild(d); }
+  d.textContent = `wasm ${MB(now)} · pico ${MB(peak)} · total ${MB(memTot)} (pico ${MB(memTotPeak)}) · ${whSize()} · ${isPhone() ? 'cel' : 'pc'}`;
+});
+// Memoria total (página + trabajadores) mientras analiza
+setInterval(async () => { if (!document.body.classList.contains('working')) return; const b = await totalMem(); if (b) { memTot = b; if (b > memTotPeak) memTotPeak = b; trailStep(curStage, { wasm: MB(ML.memNow), total: MB(b) }); } }, 3000);
 // Instalar la app: Android y computador usan el aviso del navegador; en iPhone se explica cómo agregarla
 let installEvt = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -60,7 +70,7 @@ const lastLibre = () => [...sessions].reverse().find((s) => s.analysis && s.anal
 const streak = () => { const days = new Set(sessions.map((s) => new Date(s.date).toDateString())); let n = 0; const d = new Date(); if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1); while (days.has(d.toDateString())) { n++; d.setDate(d.getDate() - 1); } return n; };
 
 // ---------- navegación ----------
-const ROUTES = { inicio: home, ejercicios: exercisesView, progreso: progressView, ajustes: settingsView, historial: historyView, preparar: prepView };
+const ROUTES = { equipo: equipoView, inicio: home, ejercicios: exercisesView, progreso: progressView, ajustes: settingsView, historial: historyView, preparar: prepView };
 function nav(active) {
   return `<nav class="tabs">${[['inicio', 'Inicio', 'home'], ['ejercicios', 'Entrenar', 'train'], ['progreso', 'Progreso', 'chart'], ['ajustes', 'Ajustes', 'gear']].map(([k, l, ic]) => `<a href="#${k}" class="${active === k ? 'on' : ''}">${icon(ic)}<span>${l}</span></a>`).join('')}</nav>`;
 }
@@ -230,6 +240,7 @@ const STAGES = [['asr', 'Escuchando lo que dijiste'], ['voz', 'Midiendo ritmo, p
 const W8 = { asr: [0, 78], voz: [78, 84], sem: [84, 97], rep: [97, 100] };
 function busyView(title, msg, skip = []) {
   document.body.classList.add('working');
+  trailStart({ motor: engineNow(), whisper: whSize(), celular: isPhone(), toma: title });
   app.innerHTML = `<section class="busy"><div class="scan"><i></i><i></i><i></i><b id="busypct">0%</b></div><h2>${esc(title)}</h2><p id="busymsg">${esc(msg || '')}</p><div class="bar-p"><i id="busyp"></i></div>
   <ul class="stages">${STAGES.map(([k, l]) => `<li data-st="${k}" class="${skip.includes(k) ? 'skip' : ''}">${l}</li>`).join('')}</ul></section>`;
 }
@@ -237,6 +248,7 @@ function busyStage(k, frac = 0, msg) {
   const order = STAGES.map((x) => x[0]); const i = order.indexOf(k);
   document.querySelectorAll('.stages li').forEach((li) => { const j = order.indexOf(li.dataset.st); li.classList.toggle('ok', j < i); li.classList.toggle('on', j === i); });
   const [p0, p1] = W8[k]; const pct = Math.round(p0 + (p1 - p0) * Math.max(0, Math.min(1, frac)));
+  curStage = `${pct}% ${msg != null ? msg : (STAGES.find((x) => x[0] === k) || [])[1] || k}`.slice(0, 70); trailStep(curStage, { wasm: MB(ML.memNow) });
   const b = $('#busyp'); if (b) b.style.width = pct + '%'; const t = $('#busypct'); if (t) t.textContent = pct + '%';
   if (msg != null) { const m = $('#busymsg'); if (m) m.textContent = msg; }
 }
@@ -281,14 +293,14 @@ async function processAll() {
     const r = results[0]; const ctx = { type: current.opts.type || 'general', topic: current.opts.topic || '', mode: current.opts.mode || 'improvisado' };
     const { sem, fin } = await deepen(r.a, ctx);
     const s = { id: sid, date: Date.now(), kind: 'libre', topic: ctx.topic, ctx, sem, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
-    await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
+    await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); trailEnd(true); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
   }
   const ex = e.evaluate(results, built);
   const main = results[results.length - 1];
   const ctxE = { type: built.ctxType || 'general', topic: built.topic || '', mode: exMode(id) };
   const { sem, fin } = await deepen(main.a, ctxE);
   const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, sem, analysis: main.a, scores: fin.scores, feedback: fin.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
-  await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); await store.clearPending(); await refresh();
+  await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); trailEnd(true); await store.clearPending(); await refresh();
   const prev = sessions.filter((x) => x.kind === id && x.ex && x.id !== sid).map((x) => x.ex.score);
   current = null;
   app.innerHTML = `<header class="bar"><a href="#ejercicios" class="back">${icon('back')} Entrenar</a><p class="kicker">${esc(e.trains)}</p><h1>${esc(e.name)}</h1></header>
@@ -364,6 +376,25 @@ function historyPattern(exclude) {
   const cnt = {}; for (const s of L) { const f = s.feedback; if (!f) continue; [f.worst, ...(f.others || [])].filter(Boolean).forEach((x) => { const k = (x.text || '').split('.')[0].replace(/\d+(,\d+)?/g, 'N').slice(0, 60); cnt[k] = (cnt[k] || 0) + 1; }); }
   return Object.entries(cnt).filter(([, n]) => n >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, n]) => `${k} (${n} de ${L.length})`);
 }
+// ---------- informe técnico del equipo ----------
+async function equipoView() {
+  app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">${icon('back')} Ajustes</a><p class="kicker">Informe técnico</p><h1>Tu equipo</h1><p class="sub">Si la app se cierra al analizar, aquí queda dónde iba y cuánta memoria usaba. Sirve para corregirlo.</p></header><section class="card"><p class="hint">Revisando…</p></section>`;
+  const info = await deviceInfo(); const tr = lastTrail();
+  const rows = Object.entries(info).map(([k, v]) => `<li><b>${esc(k)}:</b> ${esc(v)}</li>`).join('');
+  let trHtml = '<p class="hint">Todavía no hay análisis registrados.</p>';
+  if (tr) {
+    const st = tr.steps || []; const peakW = Math.max(0, ...st.map((x) => x.pico || x.wasm || 0)); const peakT = Math.max(0, ...st.map((x) => x.total || 0));
+    trHtml = `<p><b>${tr.done ? `El último análisis terminó ${esc(tr.done)}.` : 'El último análisis NO terminó: el navegador lo cerró.'}</b></p><p class="hint">${esc(new Date(tr.start).toLocaleString())} · ${esc(JSON.stringify(tr.info))} · memoria de modelos máx. ${peakW} MB${peakT ? ` · total máx. ${peakT} MB` : ''}</p><ol class="lines" style="font:12px monospace">${st.slice(-14).map((x) => `<li>${x.t}s · ${esc(x.stage)} · modelos ${x.wasm ?? '?'} MB${x.total ? ` · total ${x.total} MB` : ''}</li>`).join('')}</ol>`;
+  }
+  const text = `Equipo:\n${Object.entries(info).map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nÚltimo análisis:\n${tr ? JSON.stringify(tr) : 'ninguno'}`;
+  app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">${icon('back')} Ajustes</a><p class="kicker">Informe técnico</p><h1>Tu equipo</h1><p class="sub">Si la app se cierra al analizar, aquí queda dónde iba y cuánta memoria usaba. Sirve para corregirlo.</p></header>
+  <section class="card"><h3>Último análisis</h3>${trHtml}</section>
+  <section class="card"><h3>Este equipo</h3><ul class="lines" style="font-size:13px">${rows}</ul></section>
+  <button class="btn primary wide" data-act="copyinfo">Copiar el informe</button>`;
+  equipoText = text;
+}
+let equipoText = '';
+
 // ---------- preparar la app: bajar los modelos antes de usarlos ----------
 const engCached = (e) => (e === 'whisper' ? whisperCached() : e === 'parakeet' ? parakeetCached() : true);
 const appReady = () => engCached(engineNow()) && semCached();
@@ -396,11 +427,11 @@ async function resumePending() {
   const m = store.pendingMeta(); if (!m) return;
   const blobs = await store.pendingBlobs(); if (blobs.some((b) => !b)) { await store.clearPending(); toast('No encontré la grabación.'); home(); return; }
   const e = EXERCISES[m.id];
-  if (m.id === 'archivo' || !e) { current = { busy: true }; const pcm = await decodeFile(new File([blobs[0]], 'toma.wav')); try { const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx); await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: m.name || 'Audio', ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 }); await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); } return; }
+  if (m.id === 'archivo' || !e) { current = { busy: true }; const pcm = await decodeFile(new File([blobs[0]], 'toma.wav')); try { const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx); await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: m.name || 'Audio', ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 }); await store.saveAudio(sid, wavBlob(pcm)); trailEnd(true); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; } catch (err) { console.error(err); trailEnd(false); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); } return; }
   const results = []; for (let i = 0; i < blobs.length; i++) results.push({ pcm: await decodeFile(new File([blobs[i]], 'toma.wav')), take: m.built.takes[i] });
   current = { id: m.id, e, built: m.built, i: results.length, results, opts: m.opts || {}, resumed: true, run: m.run || uid() };
   if (results.length < m.built.takes.length) { takeView(); return; } // entrenamiento a medias: sigue en la toma que falta
-  try { await processAll(); } catch (err) { console.error(err); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); }
+  try { await processAll(); } catch (err) { console.error(err); trailEnd(false); current = null; toast('No pude analizarla. Intenta otra vez.'); home(); }
 }
 
 // ---------- progreso ----------
@@ -442,7 +473,7 @@ function settingsView() {
   <section class="card"><h3>Pasar la voz a texto</h3>
     ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
     ${whSize() === 'base' ? `<p class="hint">${icon('shield')} En este celular el Equilibrado usa su versión liviana (Whisper base), porque la completa se quedó sin memoria. <button class="btn ghost" data-act="whfull">Volver a la completa</button></p>` : ''}<p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
-    <div class="row2"><a class="btn primary" href="#preparar">${icon('upload')} Descargar modelos</a><button class="btn" data-act="lab">Probar con mi voz</button></div></section>
+    <div class="row2"><a class="btn primary" href="#preparar">${icon('upload')} Descargar modelos</a><button class="btn" data-act="lab">Probar con mi voz</button></div><a class="btn ghost wide" href="#equipo">Informe técnico de este equipo</a></section>
   <section class="card"><h3>Aviso de "eh" mientras hablas</h3>
     ${[['off', 'Apagado (recomendado al empezar)'], ['vibrate', 'Vibración suave'], ['sound', 'Sonido corto']].map(([k, n]) => `<label class="radio"><input type="radio" name="live" value="${k}" ${S.liveFiller === k ? 'checked' : ''}><span><b>${n}</b></span></label>`).join('')}
     <p class="hint">El informe al terminar siempre te muestra todo. El aviso en vivo ayuda a algunos y distrae a otros.</p></section>
@@ -516,7 +547,7 @@ async function analyzeFile(file) {
   try {
     const pcm = await decodeFile(file); try { await store.savePending({ id: 'archivo', name: file.name }, [wavBlob(pcm)]); } catch (e) { void e; } const { a } = await analyzeTake(pcm, null); const sid = uid(); const ctx = { type: S.lastType || 'general', topic: '', mode: 'preparado' }; const { sem, fin } = await deepen(a, ctx);
     await store.saveSession({ id: sid, date: Date.now(), kind: 'archivo', topic: file.name, ctx, sem, analysis: a, scores: fin.scores, feedback: fin.feedback, seconds: pcm.length / 16000 });
-    await store.saveAudio(sid, wavBlob(pcm)); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid;
+    await store.saveAudio(sid, wavBlob(pcm)); trailEnd(true); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid;
   } catch (err) { console.error(err); current = null; toast('No pude abrir ese archivo.'); route(); }
 }
 
@@ -535,6 +566,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'install') { doInstall(); return; }
   if (a === 'resume') { resumePending(); return; }
   if (a === 'prepgo') { runPrepare(); return; }
+  if (a === 'copyinfo') { try { await navigator.clipboard.writeText(equipoText); toast('Informe copiado'); } catch (e) { toast('No pude copiar; toma una captura de pantalla.'); } return; }
   if (a === 'okfallback') { localStorage.removeItem('mem-fallback'); home(); return; }
   if (a === 'whfull') { localStorage.setItem('wh-size', 'small'); localStorage.removeItem('mem-crash'); localStorage.removeItem('mem-fallback'); applyMlCfg(); toast('Listo: vuelvo al Equilibrado completo.'); settingsView(); return; }
   if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }

@@ -30,13 +30,16 @@ function call(msg, transfer) {
 const loaded = {};
 // Cargar un modelo con anticipación (por ejemplo, mientras la persona graba)
 export function preload(kind) {
-  if (!loaded[kind]) loaded[kind] = call({ cmd: 'load', kind }).then((r) => { try { localStorage.setItem(kind === 'whisper' ? (cfg.wh === 'base' ? 'whb-ok' : 'wh-ok') : 'sem-ok', '1'); } catch (e) { void e; } return r; }).catch((e) => { loaded[kind] = null; throw e; });
+  if (!loaded[kind]) loaded[kind] = call({ cmd: 'load', kind }).then((r) => { try { const wk = cfg.wh === 'base' ? 'whb-ok' : 'wh-ok'; localStorage.setItem(kind === 'whisper' ? wk : kind === 'whenc' ? wk + '-e' : kind === 'whdec' ? wk + '-d' : 'sem-ok', '1'); } catch (e) { void e; } return r; }).catch((e) => { loaded[kind] = null; throw e; });
   return loaded[kind];
 }
 export async function asrChunk(pcm) {
   await preload('whisper');
   const copy = pcm.slice(); return call({ cmd: 'asr', pcm: copy }, [copy.buffer]);
 }
+// Whisper por mitades: primero el codificador de todos los trozos, luego (en otro trabajador) el decodificador
+export async function encChunk(pcm) { await preload('whenc'); const copy = pcm.slice(); return call({ cmd: 'enc', pcm: copy }, [copy.buffer]); }
+export async function decChunk(pcm, enc) { await preload('whdec'); const copy = pcm.slice(); return call({ cmd: 'dec', pcm: copy, data: enc.data, dims: enc.dims }, [copy.buffer, enc.data.buffer]); }
 export async function embedTexts(texts) {
   await preload('sem');
   const r = await call({ cmd: 'embed', texts }); return r.vectors;

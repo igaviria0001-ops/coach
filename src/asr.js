@@ -6,7 +6,7 @@
 // Los dos devuelven palabras con su hora: [{w, start, end}].
 
 import { segWords } from './segwords.js';
-import { preload, asrChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
+import { preload, asrChunk, encChunk, decChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
@@ -18,7 +18,9 @@ export const ENGINES = {
 export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || localStorage.getItem('force-phone') === '1';
 // Tamaño del Whisper: small (Equilibrado) o base (Ligero, la mitad de memoria) en celulares que se quedaron sin memoria
 export const whSize = () => { const v = localStorage.getItem('wh-size'); return v === 'base' || v === 'q4' ? v : 'small'; };
-export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: tsMode() });
+export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: tsMode(), split: splitMode() });
+// En el celular Whisper va por mitades (codificador y luego decodificador, nunca los dos cargados a la vez)
+export const splitMode = () => { const v = localStorage.getItem('ml-split'); return v ? v === '1' : isPhone(); };
 // Tiempos por palabra con las atenciones de Whisper cuestan ~1.300 MB extra: en el celular (o equipos con poca memoria)
 // Whisper da frases con su tiempo y la app ubica cada palabra dentro de la frase según dónde suena la voz.
 export const tsMode = () => localStorage.getItem('ml-ts') || ((isPhone() || (navigator.deviceMemory || 4) < 8) ? 'seg' : 'word');
@@ -148,6 +150,33 @@ function dropLoops(words) {
   return out;
 }
 // Whisper en el trabajador aparte: la pantalla sigue fluida y la barra avanza según lo que tarda cada trozo en este equipo.
+// Por mitades: primero el codificador de todos los trozos, se libera esa memoria, y luego el decodificador.
+async function whisperSplit(pcm16k, onProgress, onStatus) {
+  const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1; const E = 0.42;
+  const tickFor = (est, len, at) => { const t0 = performance.now(); const expect = est * (0.55 + 0.45 * Math.min(1, len / 25)); return setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); at(Math.min(0.97, f)); }, 150); };
+  let ee = +localStorage.getItem('wh-ms-e') || 7000, ed = +localStorage.getItem('wh-ms-d') || 9000;
+  const encs = [];
+  for (let c = 0; c < n; c++) {
+    const len = (cuts[c + 1] - cuts[c]) / 16000; const t0 = performance.now();
+    const tk = tickFor(ee, len, (f) => onProgress && onProgress(E * (c + f) / n));
+    try { encs.push(await encChunk(pcm16k.subarray(cuts[c], cuts[c + 1]))); } finally { clearInterval(tk); }
+    if (c > 0 || n === 1) ee = Math.round(ee * 0.4 + (performance.now() - t0) * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
+    onProgress && onProgress(E * (c + 1) / n);
+  }
+  release(); // se libera el codificador antes de cargar el decodificador
+  let words = [];
+  for (let c = 0; c < n; c++) {
+    const len = (cuts[c + 1] - cuts[c]) / 16000; const off = cuts[c] / 16000; const t0 = performance.now();
+    const tk = tickFor(ed, len, (f) => onProgress && onProgress(E + (1 - E) * (c + f) / n));
+    let r; try { r = await decChunk(pcm16k.subarray(cuts[c], cuts[c + 1]), encs[c]); } finally { clearInterval(tk); }
+    encs[c] = null; words.push(...segWords(r.chunks || [], pcm16k.subarray(cuts[c], cuts[c + 1]), off));
+    if (c > 0 || n === 1) ed = Math.round(ed * 0.4 + (performance.now() - t0) * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
+    onProgress && onProgress(E + (1 - E) * (c + 1) / n);
+  }
+  try { localStorage.setItem('wh-ms-e', String(ee)); localStorage.setItem('wh-ms-d', String(ed)); } catch (e) { void e; }
+  release();
+  return dropLoops(words);
+}
 async function whisperWorker(pcm16k, onProgress) {
   const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1; let words = [];
   let est = +localStorage.getItem('wh-ms') || (isPhone() ? 14000 : 7000);
@@ -194,10 +223,13 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
     try {
       onStatus && onStatus(whisperCached() ? 'Preparando el motor…' : 'Preparando el motor equilibrado…');
       onDownload((pct) => onStatus && onStatus(`Descargando el motor equilibrado (solo esta vez): ${pct} %`));
-      await preload('whisper'); onDownload(null);
-      onStatus && onStatus('Escuchando lo que dijiste…');
       busyMark(true);
-      const words = await whisperWorker(pcm16k, onProgress);
+      await preload(splitMode() ? 'whenc' : 'whisper');
+      onDownload(null);
+      onStatus && onStatus('Escuchando lo que dijiste…');
+      if (splitMode()) onDownload((pct) => onStatus && onStatus(`Descargando la segunda parte del motor (solo esta vez): ${pct} %`));
+      const words = splitMode() ? await whisperSplit(pcm16k, onProgress, onStatus) : await whisperWorker(pcm16k, onProgress);
+      onDownload(null);
       busyMark(false);
       if (isPhone()) release(); // en el celular se libera Whisper antes del analizador de sentido
       return { words, engine, punct: true, ms: performance.now() - t0 };
@@ -219,7 +251,7 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
 }
 
 export const parakeetCached = () => localStorage.getItem('pk-ok') === '1';
-export const whisperCached = () => localStorage.getItem(whSize() === 'base' ? 'whb-ok' : 'wh-ok') === '1';
+export const whisperCached = () => { const k = whSize() === 'base' ? 'whb-ok' : 'wh-ok'; return localStorage.getItem(k) === '1' || (localStorage.getItem(k + '-e') === '1' && localStorage.getItem(k + '-d') === '1'); };
 // ¿El rápido entendió mal? Vosk da una confianza por palabra; si muchas salen bajas, conviene otro motor.
 export function voskDoubt(words) {
   const c = words.filter((w) => typeof w.conf === 'number'); if (c.length < 6) return false;
@@ -228,11 +260,12 @@ export function voskDoubt(words) {
 }
 
 // Mientras la persona graba, el motor ya se va cargando: al terminar, el análisis arranca de una.
-export function warmup(engine) { if (engine === 'whisper' && whisperCached() && workerOk()) preload('whisper').catch(() => {}); }
+export function warmup(engine) { if (engine === 'whisper' && whisperCached() && workerOk()) preload(splitMode() ? 'whenc' : 'whisper').catch(() => {}); }
 
 // Bajar un motor por adelantado (desde "Preparar la app"). En el celular se libera la memoria al terminar.
 export async function prepareEngine(engine, onStatus) {
   if (engine === 'whisper') {
+    if (workerOk() && splitMode()) { try { onDownload((pct) => onStatus && onStatus(Math.round(pct / 2))); await preload('whenc'); release(); onDownload((pct) => onStatus && onStatus(50 + Math.round(pct / 2))); await preload('whdec'); } finally { onDownload(null); release(); } return; }
     if (workerOk()) { onDownload((pct) => onStatus && onStatus(pct)); try { await preload('whisper'); } finally { onDownload(null); if (isPhone()) release(); } return; }
     await loadWhisper(() => {}); return;
   }

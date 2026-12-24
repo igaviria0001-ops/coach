@@ -1,0 +1,3 @@
+// Modelos ONNX vacíos (una sola operación) para cargar Whisper por mitades: así nunca están el codificador y el decodificador en memoria a la vez.
+export const DUMMY_ENC = 'CAg6hwEKLQoOaW5wdXRfZmVhdHVyZXMSEWxhc3RfaGlkZGVuX3N0YXRlIghJZGVudGl0eRIBZFonCg5pbnB1dF9mZWF0dXJlcxIVChMIARIPCgMSAWEKAxIBYgoDEgFjYioKEWxhc3RfaGlkZGVuX3N0YXRlEhUKEwgBEg8KAxIBYQoDEgFiCgMSAWNCBAoAEA0=';
+export const DUMMY_DEC = 'CAg6ZwodCglpbnB1dF9pZHMSBmxvZ2l0cyIISWRlbnRpdHkSAWRaIgoJaW5wdXRfaWRzEhUKEwgHEg8KAxIBYQoDEgFiCgMSAWNiHwoGbG9naXRzEhUKEwgHEg8KAxIBYQoDEgFiCgMSAWNCBAoAEA0=';
