@@ -76,7 +76,10 @@ function thirdsHTML(a) {
     <p class="hint">Lo ideal: un ritmo parejo o un poco más lento al final, y la misma energía hasta la última frase.</p></section>`;
 }
 // Lo que te tocó en la toma (tema, preguntas, palabras) y en qué momento dijiste cada palabra
-function promptHTML(P) {
+const WORD_EX = new Set(['palabras', 'historia3', 'coherencia']);
+function promptHTML(s) {
+  const P = s.prompt;
+  if (WORD_EX.has(s.kind) && !(P && (P.words || []).length) && s.analysis && s.analysis.hasWords) return `<section class="card prompt"><h3>${icon('target')} Lo que te tocó</h3><p class="hint">Esta toma es de antes de que la app guardara las palabras del reto. Escríbelas${s.kind === 'palabras' ? ' en el orden en que salieron' : ''}, separadas por comas, y las busco y marco en tu transcripción${s.kind === 'palabras' ? ' (también recalculo la nota del reto)' : ''}.</p><input id="pwin" class="inp" placeholder="montaña, reloj, hielo…" maxlength="200"><button class="btn primary wide" data-act="setprompt" style="margin-top:8px">${icon('check')} Marcar estas palabras</button></section>`;
   if (!P || (!(P.topics || []).length && !(P.words || []).length)) return '';
   const ws = P.words || [], said = ws.filter((x) => x.i >= 0).length;
   return `<section class="card prompt"><h3>${icon('target')} Lo que te tocó</h3>
@@ -160,7 +163,7 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
     <button class="btn primary wide" data-act="ctxapply">${icon('check')} Recalcular</button></section>
   <nav class="rtabs" role="tablist"><button data-tab="plan" class="on">Tu plan</button><button data-tab="oir">Escuchar</button><button data-tab="datos">Datos</button></nav>
   <div class="pane on" id="p-plan">
-    ${promptHTML(s.prompt)}
+    ${promptHTML(s)}
     ${S.fixes.length ? focusCard(S.fixes[0]) : '<section class="card"><h3>Nada urgente que corregir</h3><p>Prueba un tipo de discurso más exigente o un entrenamiento nuevo para seguir subiendo.</p></section>'}
     ${planHTML(F, D)}
     ${S.fixes.length > 1 ? `<p class="sect">Después</p>${S.fixes.slice(1).map((f) => findingCard(f, false)).join('')}` : ''}

@@ -131,9 +131,15 @@ export function analyze(pcm, words = null, opts = {}) {
   const allFillers = [...fil, ...acoustic].sort((a, b) => a.t - b.t);
   // pausas: silencios de 0,25 s o más entre tramos con voz
   const pauses = [];
+  // Una pausa de verdad es silencio: el volumen baja casi hasta el ruido de fondo durante 0,25 s o más.
+  // Un hueco entre tramos de voz puede ser solo una consonante suave ("s", "f", "p") o una sílaba floja: eso no es pausa.
+  const dbz = F.map((f) => f.db).sort((x, y) => x - y); const nfl = dbz[Math.floor(dbz.length * 0.1)] ?? -80, lfl = dbz[Math.floor(dbz.length * 0.95)] ?? -20;
+  const silThr = nfl + Math.max(6, Math.min(10, (lfl - nfl) * 0.2)); const fstep = F[1] ? F[1].t - F[0].t : 0.01;
+  const silentRun = (g0, g1) => { let best = null, st = -1; for (let k = Math.max(0, Math.floor(g0 / fstep) - 2); k < F.length && F[k].t <= g1 + 0.02; k++) { if (F[k].t < g0 - 0.02) continue; if (F[k].db < silThr) { if (st < 0) st = k; const len = F[k].t - F[st].t + fstep; if (!best || len > best.len) best = { at: F[st].t - fstep / 2, len }; } else st = -1; } return best; };
   for (let i = 1; i < segs.length; i++) {
-    const g = segs[i].start - segs[i - 1].end; if (g < 0.25) continue;
-    const at = segs[i - 1].end; let prev = null, next = null;
+    const g0 = segs[i - 1].end, g1 = segs[i].start; if (g1 - g0 < 0.25) continue;
+    const run = silentRun(g0, g1); if (!run || run.len < 0.25) continue;
+    const g = run.len, at = run.at; let prev = null, next = null;
     for (const w of words) { if (w.start < at - 0.05) prev = w; else if (!next && w.start >= at - 0.05) next = w; }
     let kind = 'entre ideas';
     if (prev) {

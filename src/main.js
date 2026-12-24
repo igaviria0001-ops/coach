@@ -607,6 +607,15 @@ document.addEventListener('click', async (ev) => {
   const act = ev.target.closest('[data-act]'); if (!act) return; const a = act.dataset.act;
   if (a === 'begin') { if (current.id === 'libre') { const t = (($('#topic') || {}).value || '').trim(); current.opts.topic = t || current.opts.topic; current.built = current.e.build({ topic: current.opts.topic }); S.lastType = current.opts.type; S.lastMode = current.opts.mode; store.saveSettings(S); } takeView(); return; }
   if (a === 'dice') { const b = act; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); const kind = { debate: 'opinion', exposicion: 'explicar', historia: 'historia', venta: 'venta', entrevista: 'pregunta' }[current.opts.type] || 'libre'; current.opts.topic = freshTopic(kind); $('#topic').value = current.opts.topic; return; }
+  if (a === 'setprompt') {
+    const m = location.hash.match(/sesion\/([^/?]+)/); const inp = $('#pwin'); if (!m || !inp) return;
+    const list = inp.value.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 12); if (!list.length) { toast('Escribe al menos una palabra.'); return; }
+    const s = sessions.find((x) => x.id === m[1]) || await store.getSession(m[1]); if (!s) return;
+    const ws = list.map((w, i) => ({ w, at: s.kind === 'palabras' ? 5 + i * 10 : null }));
+    s.prompt = { topics: (s.prompt && s.prompt.topics) || [], words: findPrompt(s.analysis, ws) };
+    if (s.kind === 'palabras' && s.ex) { const e2 = palabrasEval(s.analysis, ws); s.ex = { score: e2.score, lines: e2.lines, metric: e2.metric }; }
+    await store.saveSession(s); await refresh(); sessionView(s.id); return;
+  }
   if (a === 'owntopic') { current.opts.own = true; introView(); return; }
   if (a === 'install') { doInstall(); return; }
   if (a === 'resume') { resumePending(); return; }

@@ -120,3 +120,16 @@ console.log('ok: palabras dentro de frases');
   assert.ok(!joint.fillers.some((f) => f.kind === 'estirada'), 'vida_y marcada como estirada');
   console.log('ok: sílabas estiradas');
 }
+
+// Pausas: un hueco con una "s" suave (ruido) no es pausa; un silencio de verdad sí
+{
+  const SR3 = 16000, p = new Float32Array(SR3 * 6); let ph3 = 0; let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  for (let i = 0; i < p.length; i++) p[i] = 0.0008 * rnd();
+  const vow = (t0, d) => { for (let i = 0; i < d * SR3; i++) { const k = Math.floor(t0 * SR3) + i; ph3 += (2 * Math.PI * 130) / SR3; p[k] += 0.3 * Math.min(1, i / 300, (d * SR3 - i) / 300) * (Math.sin(ph3) + 0.4 * Math.sin(2 * ph3)); } };
+  for (let t = 0.3; t < 1.9; t += 0.22) vow(t, 0.15); for (let i = 0; i < 0.4 * SR3; i++) p[Math.floor(2.0 * SR3) + i] += 0.03 * rnd(); // "sss" de 0,4 s
+  for (let t = 2.45; t < 3.6; t += 0.22) vow(t, 0.15); for (let t = 4.1; t < 5.6; t += 0.22) vow(t, 0.15); // silencio de 0,45 s entre 3,6 y 4,1
+  const a = analyze(p, null, {}); const at = a.pauses.map((x) => x.at);
+  assert.ok(!at.some((t) => t > 1.9 && t < 2.4), 'la "s" contó como pausa: ' + at.join(','));
+  assert.ok(at.some((t) => t > 3.5 && t < 4.1), 'el silencio no contó como pausa: ' + at.join(','));
+  console.log('ok: pausas reales');
+}
