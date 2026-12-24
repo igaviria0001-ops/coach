@@ -20,7 +20,10 @@ export function trailStart(info) { cur = { start: Date.now(), info, steps: [], d
 export function trailStep(stage, mem) {
   if (!cur) return; const now = Date.now(); const s = { t: Math.round((now - cur.start) / 100) / 10, stage, ...mem };
   const prev = cur.steps[cur.steps.length - 1];
-  if (prev && prev.stage === stage && now - last < 1000) { Object.assign(prev, s); } else { cur.steps.push(s); if (cur.steps.length > 60) cur.steps.splice(1, 1); }
+  // se guarda un paso nuevo solo si cambia la etapa (sin contar el %) o la memoria sube o baja más de 30 MB
+  const key = (x) => String(x || '').replace(/\d+ ?%/g, '');
+  const same = prev && key(prev.stage) === key(stage) && Math.abs((prev.wasm || 0) - (s.wasm || 0)) < 30 && Math.abs((prev.total || 0) - (s.total || 0)) < 30;
+  if (same) { prev.t2 = s.t; prev.stage2 = stage; } else { cur.steps.push(s); if (cur.steps.length > 80) cur.steps.splice(1, 1); }
   last = now; save();
 }
 export function trailEnd(ok) { if (!cur) return; cur.done = ok ? 'bien' : 'con error'; save(); cur = null; }
