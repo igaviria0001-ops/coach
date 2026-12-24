@@ -88,6 +88,7 @@ self.onmessage = async (ev) => {
     if (cmd === 'dec') {
       const m = await load('whdec', id); const t0 = performance.now();
       const enc = new Tensor('float32', ev.data.data, ev.data.dims);
+      if (!m.model.forward_params.includes('encoder_outputs')) m.model.forward_params.push('encoder_outputs');
       const gen = m.model.generate.bind(m.model);
       m.model.generate = (args) => gen({ ...args, encoder_outputs: enc, max_new_tokens: 440 });
       let r; try { r = await m(ev.data.pcm, { language: 'spanish', task: 'transcribe', return_timestamps: true }); } finally { m.model.generate = gen; }
