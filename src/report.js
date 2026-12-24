@@ -75,6 +75,14 @@ function thirdsHTML(a) {
     ${dbs.length === 3 ? `<div><p class="lbl">Volumen</p><div class="tbars">${T.map((t, k) => bar(t.db - dmin, dmax - dmin || 1, `${['Inicio', 'Mitad', 'Final'][k]}<b>${t.db - T[0].db >= 0 ? '+' : ''}${(t.db - T[0].db).toFixed(0)} dB</b>`)).join('')}</div></div>` : ''}</div>
     <p class="hint">Lo ideal: un ritmo parejo o un poco más lento al final, y la misma energía hasta la última frase.</p></section>`;
 }
+// Lo que te tocó en la toma (tema, preguntas, palabras) y en qué momento dijiste cada palabra
+function promptHTML(P) {
+  if (!P || (!(P.topics || []).length && !(P.words || []).length)) return '';
+  const ws = P.words || [], said = ws.filter((x) => x.i >= 0).length;
+  return `<section class="card prompt"><h3>${icon('target')} Lo que te tocó</h3>
+    ${(P.topics || []).map((t, k) => `<p class="topic-s">${P.topics.length > 1 ? `<b>${k + 1}.</b> ` : ''}${esc(t)}</p>`).join('')}
+    ${ws.length ? `<p class="lbl">Palabras · dijiste ${said} de ${ws.length}</p><div class="pwords">${ws.map((x) => x.i >= 0 ? `<button class="pw ok" data-play="${Math.max(0, x.t - 1.5).toFixed(2)},${(x.t + 2).toFixed(2)}"><b>${esc(x.w)}</b><span>${x.at != null ? `salió ${mmss(x.at)} · ` : ''}la dijiste ${mmss(x.t)} ▶</span></button>` : `<span class="pw no"><b>${esc(x.w)}</b><span>${x.at != null ? `salió ${mmss(x.at)} · ` : ''}no la encontré</span></span>`).join('')}</div><p class="hint">En «Escuchar», tu transcripción tiene marcadas estas palabras. Si dijiste una y aparece como no encontrada, revisa cómo la escribió el reconocedor ahí.</p>` : ''}</section>`;
+}
 function verdict(D, S) {
   const g = D.general;
   const head = g >= 85 ? 'Muy buena toma.' : g >= 70 ? 'Buena toma.' : g >= 55 ? 'Vas bien, con cosas claras por mejorar.' : 'Hay bastante por mejorar, y está claro por dónde empezar.';
@@ -89,8 +97,9 @@ const LAYERS = [
   { id: 'rep', name: 'Repeticiones', on: false }, { id: 'vag', name: 'Vagas', on: false }, { id: 'con', name: 'Conectores', on: false }, { id: 'rich', name: 'Precisas', on: false },
   { id: 'inf', name: 'Informal', on: false }, { id: 'hed', name: 'Restan seguridad', on: false }, { id: 'key', name: 'Clave', on: false },
 ];
-function transcript(a, L) {
+function transcript(a, L, P = null) {
   const W = a.words; const cls = W.map(() => new Set());
+  if (P && P.words) P.words.forEach((x) => { if (x.i >= 0 && cls[x.i]) cls[x.i].add('reto'); });
   const mark = (i, n, c) => { for (let k = 0; k < Math.max(1, n); k++) if (cls[i + k]) cls[i + k].add(c); };
   for (const f of a.fillers) if (f.i >= 0) mark(f.i, f.n, f.kind === 'estirada' ? 'str' : f.kind === 'repeticion' ? 'rep' : 'fill');
   if (L && L.ok) {
@@ -135,6 +144,7 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
   const nBy = (k) => F.filter((f) => f.kind === k).length;
   const catsWith = CATS.filter((c) => F.some((f) => f.cat === c.id));
   const hide = T.wantsAudience ? [] : ['publico'];
+  const LY = s.prompt && s.prompt.words && s.prompt.words.some((x) => x.i >= 0) ? [{ id: 'reto', name: 'Palabras del reto', on: true }, ...LAYERS] : LAYERS;
   const dimsShown = DIMS.filter((d) => D[d.id] != null && !hide.includes(d.id));
   const deltas = prevAvg ? dimsShown.map((d) => ({ d, x: D[d.id] - prevAvg[d.id] })).filter((x) => prevAvg[x.d.id] != null && Math.abs(x.x) >= 5).sort((p, q) => Math.abs(q.x) - Math.abs(p.x)).slice(0, 3) : [];
   const gDelta = prevAvg && prevAvg.general != null ? D.general - prevAvg.general : null;
@@ -150,6 +160,7 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
     <button class="btn primary wide" data-act="ctxapply">${icon('check')} Recalcular</button></section>
   <nav class="rtabs" role="tablist"><button data-tab="plan" class="on">Tu plan</button><button data-tab="oir">Escuchar</button><button data-tab="datos">Datos</button></nav>
   <div class="pane on" id="p-plan">
+    ${promptHTML(s.prompt)}
     ${S.fixes.length ? focusCard(S.fixes[0]) : '<section class="card"><h3>Nada urgente que corregir</h3><p>Prueba un tipo de discurso más exigente o un entrenamiento nuevo para seguir subiendo.</p></section>'}
     ${planHTML(F, D)}
     ${S.fixes.length > 1 ? `<p class="sect">Después</p>${S.fixes.slice(1).map((f) => findingCard(f, false)).join('')}` : ''}
@@ -163,8 +174,8 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
   </div>
   <div class="pane" id="p-oir">
     ${hasAudio ? `<section class="card player" id="player"><button class="pbtn" data-act="pp" aria-label="Reproducir">${icon('play')}</button><div class="ptrack" id="ptrack"><canvas id="wave"></canvas><i class="ph" id="ph"></i></div><span class="ptime" id="ptime">0:00</span></section><p class="nowp" id="nowp">Toca cualquier palabra, barra o punto para escuchar ese momento.</p>` : ''}
-    ${a.hasWords ? `<section class="card"><h3>${icon('book')} Tu transcripción</h3><div class="chips layers" id="lay">${LAYERS.map((l) => `<button class="chip lay-${l.id} ${l.on ? 'on' : ''}" data-lay="${l.id}">${esc(l.name)}</button>`).join('')}</div>
-      <div class="tx ${LAYERS.filter((l) => l.on).map((l) => 'show-' + l.id).join(' ')}" id="tx">${transcript(a, L)}</div></section>` : '<section class="card"><p>Esta toma no tiene transcripción, así que el informe muestra solo lo que se mide por el sonido.</p></section>'}
+    ${a.hasWords ? `<section class="card"><h3>${icon('book')} Tu transcripción</h3><div class="chips layers" id="lay">${LY.map((l) => `<button class="chip lay-${l.id} ${l.on ? 'on' : ''}" data-lay="${l.id}">${esc(l.name)}</button>`).join('')}</div>
+      <div class="tx ${LY.filter((l) => l.on).map((l) => 'show-' + l.id).join(' ')}" id="tx">${transcript(a, L, s.prompt)}</div></section>` : '<section class="card"><p>Esta toma no tiene transcripción, así que el informe muestra solo lo que se mide por el sonido.</p></section>'}
     <section class="card"><h3>${icon('wave')} Tu voz en el tiempo</h3><canvas id="tl" height="190"></canvas>
       <div class="legend"><span class="lg-pitch">Tono</span><span class="lg-vol">Volumen</span><span class="lg-pace">Velocidad</span><span class="lg-bad">Pausa de duda</span><span class="lg-mark">Momento a mejorar</span></div></section>
     ${a.clean ? `<section class="card"><h3>Tu texto sin muletillas</h3><p class="clean">${esc(a.clean)}</p><div class="row2"><button class="btn" data-act="say">${icon('speaker')} Escucharlo</button><button class="btn" data-act="copyclean">${icon('copy')} Copiar</button></div></section>` : ''}

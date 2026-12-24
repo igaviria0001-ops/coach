@@ -24,17 +24,34 @@ const LA = (r, ctx = {}) => analyzeLanguage(r.a, ctx);
 const pl = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 const chipList = (arr) => `<div class="chips guide">${arr.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
 const findCompare = (a) => { const t = ' ' + a.words.map((w) => norm(w.w)).join(' ') + ' '; return [' es como ', ' como cuando ', ' parecido a ', ' imagina que ', ' imaginate ', ' es igual que '].filter((x) => t.includes(x)).length; };
-// ¿Esta palabra dicha es la palabra pedida? Misma raíz, o empieza igual (plural, diminutivo, verbo conjugado)
-const sameWord = (said, want) => { const a = norm(said), b = norm(want); if (!a || !b) return false; if (a === b || stem(said) === stem(want)) return true; const k = b.length > 5 ? b.slice(0, b.length - 2) : b; return a.startsWith(k) && a.length <= b.length + 4; };
+// ¿Esta palabra dicha es la palabra pedida? Misma raíz, plural, diminutivo, femenino, o una letra de diferencia (el reconocedor a veces escribe mal una palabra rara)
+const lev1 = (a, b) => { if (Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, d = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++d > 1) return false; if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; } } return d + (a.length - i) + (b.length - j) <= 1; };
+const core = (w) => norm(w).replace(/(cit|it|ecit)(o|a|os|as)$/, '').replace(/ces$/, 'z').replace(/(es|s)$/, '').replace(/[oa]$/, '');
+export const sameWord = (said, want) => {
+  const a = norm(said), b = norm(want); if (!a || !b) return false;
+  if (a === b || stem(said) === stem(want)) return true;
+  const k = b.length > 5 ? b.slice(0, b.length - 2) : b; if (a.startsWith(k) && a.length <= b.length + 5) return true;
+  const ca = core(said), cb = core(want); if (cb.length >= 3 && (ca === cb || (ca.startsWith(cb) && ca.length <= cb.length + 3))) return true;
+  return b.length >= 5 && lev1(a, b);
+};
+// Dónde dijiste cada palabra pedida: la primera vez desde que apareció (con 2 s de margen, porque en el celular los tiempos de cada palabra son aproximados); si no, cualquier vez
+export function findPrompt(a, ws) {
+  if (!a.hasWords) return ws.map((x) => ({ w: x.w, at: x.at ?? null, i: -1, t: null }));
+  return ws.map((x) => {
+    const from = x.at != null ? x.at - 2 : -1; let i = a.words.findIndex((w) => w.s >= from && sameWord(w.w, x.w));
+    if (i < 0) i = a.words.findIndex((w) => sameWord(w.w, x.w));
+    return { w: x.w, at: x.at ?? null, i, t: i >= 0 ? a.words[i].s : null };
+  });
+}
 export function palabrasEval(a, ws) {
   const end = a.dur || (ws[ws.length - 1].at + 10);
   const shown = ws.filter((x) => x.at < end - 1.5); const n = Math.max(1, shown.length);
   let smooth = 0, said = 0; const lat = [], missed = [], stuck = [];
+  const found = findPrompt(a, shown);
   shown.forEach((x, k) => {
-    const until = (shown[k + 1] ? shown[k + 1].at : end) + 2;
-    const hit = a.hasWords ? a.words.find((w) => w.s >= x.at - 0.3 && w.s <= until && sameWord(w.w, x.w)) : null;
-    if (hit) { said++; lat.push(Math.max(0, hit.s - x.at)); } else if (a.hasWords) missed.push(x.w);
-    const w1 = hit ? Math.max(hit.s, x.at + 1.5) : x.at + 4;
+    const f = found[k], hit = f.i >= 0 ? a.words[f.i] : null;
+    if (hit) { said++; lat.push(Math.min(10, Math.max(0, hit.s - x.at))); } else if (a.hasWords) missed.push(x.w);
+    const w1 = hit && hit.s > x.at ? Math.min(Math.max(hit.s, x.at + 1.5), x.at + 6) : x.at + 4;
     const freeze = a.pauses.some((p) => p.len >= 1.5 && p.at < w1 && p.at + p.len > x.at);
     const eh = a.fillers.some((f) => f.kind === 'relleno' && f.t >= x.at - 0.2 && f.t <= w1 + 0.5);
     if (freeze || eh) stuck.push(x.w); else smooth++;

@@ -108,3 +108,15 @@ console.log('ok: palabras dentro de frases');
   assert.ok(bad.score <= 45, 'palabras trabada ' + bad.score + ' ' + bad.lines.join(' | '));
   console.log('ok: palabras al azar', good.score, bad.score);
 }
+
+// Sílabas estiradas: un "yyyy" largo a mitad de frase sí; un sonido corto entre dos palabras (vida_y) o al final de la frase, no
+{
+  const SR2 = 16000; const mk = (longAt, longLen) => { const p = new Float32Array(SR2 * 6); let ph2 = 0; const vow = (t0, d, f0) => { for (let i = 0; i < d * SR2; i++) { const k = Math.floor(t0 * SR2) + i; ph2 += (2 * Math.PI * f0) / SR2; const env = Math.min(1, i / 400, (d * SR2 - i) / 400); p[k] = 0.3 * env * (Math.sin(ph2) + 0.5 * Math.sin(2 * ph2) + 0.3 * Math.sin(3 * ph2)); } };
+    for (let t = 0.5; t < 5.5; t += 0.22) if (t < longAt - 0.1 || t > longAt + longLen + 0.05) vow(t, 0.12, 120 + 25 * Math.sin(t * 7)); vow(longAt, longLen, 125); return p; };
+  const words = (txt, t0, dt) => txt.split(' ').map((w, i) => ({ w, start: t0 + i * dt, end: t0 + i * dt + dt * 0.9 }));
+  const long = analyze(mk(2.5, 0.6), [...words('hoy quiero contar algo', 0.5, 0.45), { w: 'y', start: 2.45, end: 3.12 }, ...words('luego sigo hablando del tema', 3.2, 0.45)], { punct: true });
+  assert.ok(long.fillers.some((f) => f.kind === 'estirada' || f.id === 'eh'), 'yyyy largo no detectado');
+  const joint = analyze(mk(2.5, 0.42), [...words('hoy hablo de mi', 0.5, 0.45), { w: 'vida,', start: 2.3, end: 2.65 }, { w: 'y', start: 2.65, end: 2.85 }, ...words('sigo con el tema de hoy', 2.9, 0.45)], { punct: true });
+  assert.ok(!joint.fillers.some((f) => f.kind === 'estirada'), 'vida_y marcada como estirada');
+  console.log('ok: sílabas estiradas');
+}

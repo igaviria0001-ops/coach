@@ -6,7 +6,7 @@ import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDou
 import * as ML from './ml.js';
 import { deviceInfo, trailStart, trailStep, trailEnd, lastTrail, totalMem } from './diag.js';
 const { onMem } = ML;
-import { EXERCISES, CATEGORIES } from './exercises.js';
+import { EXERCISES, CATEGORIES, findPrompt, palabrasEval } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { pick } from './content.js';
 import { freshTopic } from './topics.js';
@@ -315,6 +315,14 @@ async function deepen(a, ctx) {
   const fin = await finalize(a, ctx, sem); busyStage('rep', 1);
   return { sem, fin };
 }
+// Lo que le tocó a la persona en la toma (temas o preguntas y palabras), con dónde dijo cada palabra, para mostrarlo en el informe
+const unhtml = (h) => String(h).replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+function promptInfo(built, a, topic = '') {
+  const topics = topic ? [topic] : built.takes.map((t) => { const m = /<p class="topic">([\s\S]*?)<\/p>/.exec(t.html || ''); return m ? unhtml(m[1]) : null; }).filter(Boolean);
+  const last = built.takes[built.takes.length - 1]; const ws = last.words || (built.words || []).map((w) => ({ w }));
+  const found = ws.length ? findPrompt(a, ws.map((x) => (typeof x === 'string' ? { w: x } : x))) : [];
+  return topics.length || found.length ? { topics: [...new Set(topics)], words: found } : null;
+}
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;
   for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take, null, results.length > 1 ? `Analizando la toma ${results.indexOf(r) + 1} de ${results.length}` : 'Analizando tu voz'));
@@ -323,14 +331,14 @@ async function processAll() {
   if (id === 'libre') {
     const r = results[0]; const ctx = { type: current.opts.type || 'general', topic: current.opts.topic || '', mode: current.opts.mode || 'improvisado' };
     const { sem, fin } = await deepen(r.a, ctx);
-    const s = { id: sid, date: Date.now(), kind: 'libre', topic: ctx.topic, ctx, sem, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds };
+    const s = { id: sid, date: Date.now(), kind: 'libre', topic: ctx.topic, ctx, sem, analysis: r.a, scores: fin.scores, feedback: fin.feedback, seconds, prompt: ctx.topic ? { topics: [ctx.topic], words: [] } : null };
     await store.saveSession(s); await store.saveAudio(sid, wavBlob(r.pcm)); trailEnd(true); await store.clearPending(); await refresh(); current = null; location.hash = '#sesion/' + sid; return;
   }
   const ex = e.evaluate(results, built);
   const main = results[results.length - 1];
   const ctxE = { type: built.ctxType || 'general', topic: built.topic || '', mode: exMode(id) };
   const { sem, fin } = await deepen(main.a, ctxE);
-  const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, sem, analysis: main.a, scores: fin.scores, feedback: fin.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds };
+  const s = { id: sid, date: Date.now(), kind: id, ctx: ctxE, sem, analysis: main.a, scores: fin.scores, feedback: fin.feedback, ex: { score: ex.score, lines: ex.lines, metric: ex.metric }, seconds, prompt: promptInfo(built, main.a) };
   await store.saveSession(s); await store.saveAudio(sid, wavBlob(main.pcm)); trailEnd(true); await store.clearPending(); await refresh();
   const prev = sessions.filter((x) => x.kind === id && x.ex && x.id !== sid).map((x) => x.ex.score);
   current = null;
@@ -357,7 +365,9 @@ async function retranscribe(id, eng) {
     const r = await analyzeTake(pcm, null, eng, 'Pasando a texto otra vez');
     if (!r) return;
     if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
-    s.analysis = r.a; const { sem, fin } = await deepen(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '', mode: 'preparado' }); s.sem = sem; s.scores = fin.scores; s.feedback = fin.feedback;
+    s.analysis = r.a;
+    if (s.prompt && (s.prompt.words || []).length) { s.prompt.words = findPrompt(r.a, s.prompt.words.map(({ w, at }) => ({ w, at }))); if (s.kind === 'palabras' && s.ex) { const e2 = palabrasEval(r.a, s.prompt.words.filter((x) => x.at != null).map(({ w, at }) => ({ w, at }))); s.ex = { score: e2.score, lines: e2.lines, metric: e2.metric }; } }
+    const { sem, fin } = await deepen(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '', mode: 'preparado' }); s.sem = sem; s.scores = fin.scores; s.feedback = fin.feedback;
     await store.saveSession(s); await refresh();
   } finally { current = null; sessionView(id); }
 }

@@ -28,7 +28,7 @@ export function frames(pcm) {
 }
 
 // "eh", "mmm" o sílaba estirada: un solo sonido que no cambia de timbre durante 250 ms o más, con voz.
-export function sustainedSounds(pcm, F, { minDur = 0.25, maxDist = 27 } = {}) {
+export function sustainedSounds(pcm, F, { minDur = 0.25, maxDist = 27, strict = 21 } = {}) {
   const mf = makeMfcc(SR); const loud = pct(F.map((f) => f.db), 0.95);
   const M = F.map((f) => (f.db > loud - 25 ? mf(pcm, Math.round(f.t * SR)) : null));
   const d = F.map((f, i) => (M[i] && M[i - 8] ? dist(M[i - 8], M[i]) : 99));
@@ -39,7 +39,11 @@ export function sustainedSounds(pcm, F, { minDur = 0.25, maxDist = 27 } = {}) {
     if (ok) { if (a < 0) a = i; continue; }
     if (a >= 0) {
       const t0 = F[a].t - 0.08, t1 = F[i - 1].t, vf = F.slice(a, i).filter((f) => f.hz).length / (i - a);
-      if (t1 - t0 >= minDur && vf >= 0.5) { const sts = F.slice(a, i).filter((f) => f.hz).map((f) => st(f.hz)); out.push({ start: t0, end: t1, st: mean(sts) }); }
+      if (t1 - t0 >= minDur && vf >= 0.5) {
+        const sts = F.slice(a, i).filter((f) => f.hz).map((f) => st(f.hz));
+        let core = 0, run = 0; for (let k = a; k < i; k++) { run = sm[k] < strict ? run + 1 : 0; if (run > core) core = run; } // el tramo más estable de verdad (mismo timbre, sin cambiar de sonido)
+        out.push({ start: t0, end: t1, st: mean(sts), core: core * (F[1] ? F[1].t - F[0].t : 0.01) });
+      }
       a = -1;
     }
   }
@@ -68,6 +72,7 @@ export function analyze(pcm, words = null, opts = {}) {
   const fil = words.length ? findFillers(words, { enabled: fillerConfig.enabled, custom: fillerConfig.custom || [], punct }) : [];
   // sonidos sostenidos: relleno si no hay palabra encima (o la palabra es un "eh"), si no, sílaba estirada
   const sus = sustainedSounds(pcm, F);
+  const approxT = words.some((x) => x.approx); // en el celular los tiempos de cada palabra son aproximados
   const acoustic = [];
   for (const s of sus) {
     const w = words.find((x) => x.start < s.end - 0.05 && x.end > s.start + 0.1);
@@ -80,7 +85,17 @@ export function analyze(pcm, words = null, opts = {}) {
     if (!w || masked || ['eh', 'em', 'mm', 'mmm', 'ehm'].includes(norm(w.w))) {
       if (fillerConfig.enabled && fillerConfig.enabled.eh === false) continue;
       acoustic.push({ i: masked ? wi : -1, n: masked ? 1 : 0, id: 'eh', label: 'eh/mmm', kind: 'relleno', t: s.start, end: s.end, byEar: true });
-    } else acoustic.push({ i: words.indexOf(w), n: 0, id: 'stretch', label: `estirada en "${w.w.replace(/[^\p{L}]/gu, '')}"`, kind: 'estirada', t: s.start, end: s.end });
+    } else {
+      // Sílaba estirada: solo si el sonido dura bastante más de lo que dura una vocal normal en esa posición.
+      // Al final de una frase es normal alargar la última sílaba; en "y", "que", "de"... a mitad de frase, un sonido largo es duda.
+      const ov = (x) => Math.max(0, Math.min(s.end, x.end) - Math.max(s.start, x.start)), len = s.end - s.start;
+      const near = words.filter((x) => ov(x) > 0).sort((p, q) => ov(q) - ov(p)); const ww = near[0] || w, k = words.indexOf(ww), nx = words[k + 1];
+      const between = near.length >= 2 && ov(near[1]) >= 0.35 * len; // el sonido cae entre dos palabras: suele ser la unión de dos vocales
+      const final = /[.?!…,;:]$/.test(ww.w) || !nx || nx.start - ww.end >= 0.35;
+      const fn = FUNCTION_WORDS.has(norm(ww.w)) || ['y', 'que', 'pero', 'porque', 'pues', 'como'].includes(norm(ww.w));
+      const need = final ? 0.65 : between ? 0.6 : fn ? 0.38 : 0.48;
+      if (len >= need && s.core >= Math.min(0.3, need * 0.55)) acoustic.push({ i: k, n: 0, id: 'stretch', label: `${approxT ? 'sonido alargado cerca de' : 'estirada en'} "${ww.w.replace(/[^\p{L}]/gu, '')}"`, kind: 'estirada', t: s.start, end: s.end });
+    }
   }
   // Sin puntuación (Vosk), un "eh" o "mmm" sale escrito como "es", "el", "en"... sueltos entre silencios.
   // Una palabra corta aislada que dura demasiado, o varias seguidas sin palabra de contenido, cuentan como relleno.

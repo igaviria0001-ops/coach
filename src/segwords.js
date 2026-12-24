@@ -17,7 +17,7 @@ export function segWords(segs, pcm, off) {
     let b = Math.max(a, Math.min(dur, ts[1] ?? nxt ?? dur)); if (b - a < 0.15 * words.length) b = Math.min(dur, a + 0.3 * words.length);
     const vf = []; for (let f = Math.floor(a * SR / hop); f < Math.min(nF, Math.ceil(b * SR / hop)); f++) if (v[f]) vf.push(f);
     const wts = words.map((w) => syllables(w) || 1); const W = wts.reduce((x, y) => x + y, 0);
-    if (vf.length < W * 3) { let c = 0; words.forEach((w, i) => { const st = a + (b - a) * (c / W), en = a + (b - a) * ((c + wts[i]) / W); c += wts[i]; out.push({ w, start: st + off, end: Math.max(st + 0.05, en) + off }); }); return; }
+    if (vf.length < W * 3) { let c = 0; words.forEach((w, i) => { const st = a + (b - a) * (c / W), en = a + (b - a) * ((c + wts[i]) / W); c += wts[i]; out.push({ approx: 1, w, start: st + off, end: Math.max(st + 0.05, en) + off }); }); return; }
     // islas de voz separadas por silencios de 150 ms o más: una pausa nunca queda dentro de una palabra
     const isl = [[vf[0]]]; for (let i = 1; i < vf.length; i++) { if (vf[i] - vf[i - 1] > 15) isl.push([]); isl[isl.length - 1].push(vf[i]); }
     const V = vf.length; const cum = []; let acc = 0; for (const g of isl) { cum.push(acc); acc += g.length; }
@@ -25,7 +25,7 @@ export function segWords(segs, pcm, off) {
     words.forEach((w, i) => { const mid = ((c + wts[i] / 2) / W) * V; c += wts[i]; let k = 0; while (k + 1 < isl.length && cum[k + 1] <= mid) k++; groups[k].push(i); });
     groups.forEach((ix, k) => {
       if (!ix.length) return; const fr = isl[k]; const S = ix.reduce((x, i) => x + wts[i], 0); let cc = 0;
-      for (const i of ix) { const i0 = Math.min(fr.length - 1, Math.round((cc / S) * fr.length)); const i1 = Math.max(i0, Math.round(((cc + wts[i]) / S) * fr.length) - 1); cc += wts[i]; const st = fr[i0] * hop / SR, en = (fr[Math.min(fr.length - 1, i1)] + 1) * hop / SR; out.push({ w: words[i], start: st + off, end: Math.max(st + 0.05, en) + off }); }
+      for (const i of ix) { const i0 = Math.min(fr.length - 1, Math.round((cc / S) * fr.length)); const i1 = Math.max(i0, Math.round(((cc + wts[i]) / S) * fr.length) - 1); cc += wts[i]; const st = fr[i0] * hop / SR, en = (fr[Math.min(fr.length - 1, i1)] + 1) * hop / SR; out.push({ approx: 1, w: words[i], start: st + off, end: Math.max(st + 0.05, en) + off }); }
     });
   });
   return out;
