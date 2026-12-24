@@ -84,3 +84,27 @@ console.log('ok: todas las pruebas pasaron', JSON.stringify({ syl: a.rate.syllab
   assert.ok(Math.abs(w[0].start - 10.2) < 0.05 && Math.abs(w[4].end - 13.0) < 0.05, 'bordes: ' + JSON.stringify(w));
 }
 console.log('ok: palabras dentro de frases');
+
+// Palabras al azar: una toma fluida que mete 5 de 6 palabras debe tener buena nota; una que se queda en blanco y mete 2, mala
+{
+  const { palabrasEval } = await import('../src/exercises.js');
+  const ws = ['montaña', 'reloj', 'hielo', 'guitarra', 'ventana', 'cohete'].map((w, i) => ({ at: 5 + i * 10, w }));
+  const mk = (sayIdx, lat, freeze) => {
+    const words = [], pauses = []; let t = 0.8;
+    const filler = ['la', 'idea', 'es', 'que', 'cuando', 'uno', 'piensa', 'en', 'esto', 'se', 'da', 'cuenta', 'de', 'muchas', 'cosas'];
+    let k = 0;
+    while (t < 59.5) {
+      const i = ws.findIndex((x) => x.at <= t && t < x.at + 10);
+      if (freeze && i >= 0 && t >= ws[i].at && t < ws[i].at + 0.3) { pauses.push({ at: t, len: 2.2, kind: 'entre ideas' }); t += 2.2; }
+      let w = filler[k++ % filler.length];
+      if (i >= 0 && sayIdx.includes(i) && !words.some((x) => x.w === ws[i].w) && t >= ws[i].at + lat) w = ws[i].w;
+      words.push({ w, s: t, e: t + 0.3 }); t += 0.35;
+      if (k % 9 === 0) { pauses.push({ at: t, len: 0.7, kind: 'entre ideas' }); t += 0.7; }
+    }
+    return { dur: 60, hasWords: true, words, pauses, fillers: [], counts: { muletillas: 0, rellenos: 0 } };
+  };
+  const good = palabrasEval(mk([0, 1, 2, 3, 4], 2.5, false), ws), bad = palabrasEval(mk([1, 4], 6, true), ws);
+  assert.ok(good.score >= 75, 'palabras fluida ' + good.score + ' ' + good.lines.join(' | '));
+  assert.ok(bad.score <= 45, 'palabras trabada ' + bad.score + ' ' + bad.lines.join(' | '));
+  console.log('ok: palabras al azar', good.score, bad.score);
+}

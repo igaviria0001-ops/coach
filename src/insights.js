@@ -275,6 +275,18 @@ export function summary(F) {
 }
 void SYN;
 
+// Qué entrenar después de esta toma: los ejercicios que atacan lo que más pesó, cada uno con su porqué y su área.
+export const DIM_EX = { fluidez: ['minuto', 'cambia', 'sinconector'], ritmo: ['ritmo', 'pausas', 'trabalenguas'], voz: ['intenciones', 'clave', 'proyeccion'], claridad: ['precision', 'nino', 'concision'], vocabulario: ['sinonimos', 'precision', 'nino'], estructura: ['apertura', 'cierre', 'prep', 'ascensor'], coherencia: ['conectores', 'coherencia', 'contrario'], registro: ['registro', 'experto'], seguridad: ['experto', 'seguridad', 'rapidas'], publico: ['publico', 'vende'] };
+export function trainPlan(F, D, has = () => true, n = 4) {
+  const out = [], seen = new Set();
+  const push = (ex, why, dim, w) => { if (!ex || seen.has(ex) || !has(ex)) return; seen.add(ex); out.push({ ex, why, dim, score: D[dim] ?? null, w }); };
+  const M = F.filter((x) => x.kind === 'mejorar' && x.ex).sort((x, y) => y.w - x.w); const cats = new Set();
+  for (const f of M) { if (cats.has(f.cat)) continue; const k = out.length; push(f.ex, f.title, f.cat, f.w); if (out.length > k) cats.add(f.cat); if (out.length >= n) return out; } // primero un ejercicio por área
+  for (const f of M) { push(f.ex, f.title, f.cat, f.w); if (out.length >= n) return out; }
+  const low = DIMS.map((d) => d.id).filter((k) => D[k] != null && D[k] < 80).sort((x, y) => D[x] - D[y]);
+  for (const k of low) for (const ex of DIM_EX[k] || []) { if (out.length >= n) return out; if (!out.some((o) => o.dim === k)) push(ex, `${DIMS.find((d) => d.id === k).name} quedó en ${D[k]}`, k, 0); }
+  return out;
+}
 // Todo junto para una toma: lenguaje, hallazgos, puntajes y resumen.
 import { analyzeLanguage } from './lang.js';
 export function fullReport(a, ctx = {}) {

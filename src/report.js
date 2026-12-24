@@ -1,6 +1,6 @@
 // El informe de una toma, en tres partes: tu plan (qué hacer ahora), escuchar (tu voz y tu texto, momento a momento)
 // y datos (todas las medidas). Todo se puede tocar: cada momento, palabra o barra te lleva a escuchar ese instante.
-import { CATS, DIMS, mmss, fullReport } from './insights.js';
+import { CATS, DIMS, mmss, fullReport, trainPlan } from './insights.js';
 import { TYPES, CONNECTORS, MODES } from './lexicon.js';
 import { EXERCISES } from './exercises.js';
 import { orb, icon } from './ui.js';
@@ -36,6 +36,44 @@ function focusCard(f) {
   const e = f.ex && EXERCISES[f.ex];
   return `<section class="card focus"><span class="tagk">Tu prioridad · ${esc(catName[f.cat])}</span><h2>${esc(f.title)}</h2><p>${esc(f.text)}</p>${f.moments.length ? `<p class="hint">Escucha dónde pasó:</p>${momentBtns(f)}` : ''}
     ${e ? `<div class="how"><b>Cómo entrenarlo</b>${esc(e.desc)}</div><button class="btn primary wide" data-go="ex:${f.ex}">${icon('train')} Practicar: ${esc(e.name)}</button>` : ''}</section>`;
+}
+// Tu plan de entrenamiento: qué ejercicios hacer, en qué orden y por qué (sale de lo que encontré en esta toma)
+function planHTML(F, D) {
+  const P = trainPlan(F, D, (x) => !!EXERCISES[x]); if (!P.length) return '';
+  const howMany = (i) => (i === 0 ? '3 veces esta semana' : i === 1 ? '2 veces esta semana' : '1 vez esta semana');
+  return `<section class="card"><h3>${icon('train')} Tu plan de entrenamiento</h3><p class="hint">Sale de esta toma: primero lo que más te resta. Haz el primero hoy y vuelve a Hablar libre al final de la semana para ver si bajó.</p>
+    <ol class="tplan">${P.map((p, i) => { const e = EXERCISES[p.ex]; return `<li><div><b>${esc(e.name)}</b><span class="hint">${esc(e.trains)} · ${e.min} min · ${howMany(i)}</span><span>Por qué: ${esc(low1(p.why))}${p.score != null && p.score < 85 ? ` (${esc(catName[p.dim] || p.dim)}: ${p.score})` : ''}.</span></div><button class="btn small${i === 0 ? ' primary' : ''}" data-go="ex:${p.ex}">Hacer</button></li>`; }).join('')}</ol></section>`;
+}
+// Dónde aparecieron muletillas y dudas a lo largo de la toma (barras por tramos de 10 s; tocar una barra la reproduce)
+function stripHTML(a) {
+  const dur = a.dur || a.talkDur || 0; if (dur < 8) return '';
+  const bin = dur > 150 ? 20 : 10, nb = Math.ceil(dur / bin);
+  const B = Array.from({ length: nb }, (_, k) => ({ t0: k * bin, f: 0, d: 0, m: 0 }));
+  for (const f of a.fillers || []) if (['muletilla', 'relleno', 'cierre', 'conector'].includes(f.kind)) { const b = B[Math.min(nb - 1, Math.floor(f.t / bin))]; if (b) b.f++; }
+  for (const p of a.pauses || []) { const b = B[Math.min(nb - 1, Math.floor(p.at / bin))]; if (!b) continue; if (p.kind === 'de duda') b.d++; else if (p.kind === 'a mitad de frase') b.m++; }
+  const mx = Math.max(1, ...B.map((b) => b.f + b.d + b.m)); if (B.every((b) => !b.f && !b.d && !b.m)) return `<section class="card"><h3>${icon('chart')} Muletillas y dudas en el tiempo</h3><p>Ni muletillas ni pausas de duda en toda la toma.</p></section>`;
+  const worst = B.reduce((x, y) => (y.f + y.d + y.m > x.f + x.d + x.m ? y : x));
+  return `<section class="card"><h3>${icon('chart')} Muletillas y dudas en el tiempo</h3><div class="strip">${B.map((b) => { const h = (v) => (v / mx) * 100; return `<button class="sb" data-play="${b.t0.toFixed(2)},${Math.min(dur, b.t0 + bin).toFixed(2)}" title="${mmss(b.t0)}: ${b.f} muletillas, ${b.d + b.m} pausas de duda"><i class="s-m" style="height:${h(b.m)}%"></i><i class="s-d" style="height:${h(b.d)}%"></i><i class="s-f" style="height:${h(b.f)}%"></i></button>`; }).join('')}</div>
+    <div class="sx"><span>0:00</span><span>${mmss(dur)}</span></div><div class="legend"><span class="lg-f">Muletillas</span><span class="lg-d">Pausas de duda</span><span class="lg-m">Pausas a mitad de frase</span></div>
+    <p class="hint">Cada barra son ${bin} segundos. El tramo más cargado empieza en ${mmss(worst.t0)}: tócalo para escucharlo.</p></section>`;
+}
+// Tus pausas por duración y por tipo
+function pausesHTML(a) {
+  const P = a.pauses || []; if (P.length < 2) return '';
+  const bins = [['Cortas (menos de 0,5 s)', 0, 0.5], ['Medianas (0,5 a 1 s)', 0.5, 1], ['Largas (1 a 2 s)', 1, 2], ['Muy largas (más de 2 s)', 2, 99]];
+  const rows = bins.map(([n, lo, hi]) => { const g = P.filter((p) => p.len >= lo && p.len < hi); return { n, ok: g.filter((p) => p.kind === 'entre ideas').length, bad: g.filter((p) => p.kind !== 'entre ideas').length, first: g[0] }; });
+  const mx = Math.max(1, ...rows.map((r) => r.ok + r.bad)); const okAll = P.filter((p) => p.kind === 'entre ideas').length;
+  return `<section class="card"><h3>${icon('wave')} Tus pausas</h3><div class="hbars">${rows.map((r) => `<button class="hb2" ${r.first ? `data-play="${Math.max(0, r.first.at - 1.5).toFixed(2)},${(r.first.at + r.first.len + 1).toFixed(2)}"` : ''}><span>${esc(r.n)}</span><i><b class="ok" style="width:${(r.ok / mx) * 100}%"></b><b class="bad" style="width:${(r.bad / mx) * 100}%"></b></i><em>${r.ok + r.bad}</em></button>`).join('')}</div>
+    <div class="legend"><span class="lg-ok">Al terminar una idea</span><span class="lg-d">De duda o a mitad de frase</span></div><p class="hint">${okAll} de ${P.length} pausas cayeron donde deben: al terminar una idea. Esas son las que dan seguridad.</p></section>`;
+}
+// Cómo cambiaste del inicio al final
+function thirdsHTML(a) {
+  const T = a.thirds; if (!T || T.length !== 3 || (a.talkDur || 0) < 15) return '';
+  const mxs = Math.max(0.1, ...T.map((t) => t.sps)); const dbs = T.map((t) => t.db).filter((x) => x != null); const dmin = Math.min(...dbs) - 3, dmax = Math.max(...dbs);
+  const bar = (v, max, lbl) => `<div class="tb"><i style="height:${Math.max(6, (v / max) * 100)}%"></i><span>${lbl}</span></div>`;
+  return `<section class="card"><h3>${icon('chart')} Del inicio al final</h3><div class="thirds"><div><p class="lbl">Velocidad (sílabas por segundo)</p><div class="tbars">${T.map((t, k) => bar(t.sps, mxs, `${['Inicio', 'Mitad', 'Final'][k]}<b>${t.sps.toFixed(1)}</b>`)).join('')}</div></div>
+    ${dbs.length === 3 ? `<div><p class="lbl">Volumen</p><div class="tbars">${T.map((t, k) => bar(t.db - dmin, dmax - dmin || 1, `${['Inicio', 'Mitad', 'Final'][k]}<b>${t.db - T[0].db >= 0 ? '+' : ''}${(t.db - T[0].db).toFixed(0)} dB</b>`)).join('')}</div></div>` : ''}</div>
+    <p class="hint">Lo ideal: un ritmo parejo o un poco más lento al final, y la misma energía hasta la última frase.</p></section>`;
 }
 function verdict(D, S) {
   const g = D.general;
@@ -113,6 +151,7 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
   <nav class="rtabs" role="tablist"><button data-tab="plan" class="on">Tu plan</button><button data-tab="oir">Escuchar</button><button data-tab="datos">Datos</button></nav>
   <div class="pane on" id="p-plan">
     ${S.fixes.length ? focusCard(S.fixes[0]) : '<section class="card"><h3>Nada urgente que corregir</h3><p>Prueba un tipo de discurso más exigente o un entrenamiento nuevo para seguir subiendo.</p></section>'}
+    ${planHTML(F, D)}
     ${S.fixes.length > 1 ? `<p class="sect">Después</p>${S.fixes.slice(1).map((f) => findingCard(f, false)).join('')}` : ''}
     ${S.goods.length ? `<p class="sect">Lo que ya dominas</p><div class="goodgrid">${S.goods.map((f) => `<div class="gd"><b>${esc(f.title)}</b><span>${esc(f.text)}</span></div>`).join('')}</div>` : ''}
     ${extra}
@@ -132,8 +171,9 @@ export function reportHTML(s, { hasAudio, base, prompt, extra = '', prevAvg = nu
   </div>
   <div class="pane" id="p-datos">
     <section class="card"><h3>${icon('target')} Tus áreas</h3>${radar(D, base, hide)}${base ? '<p class="hint center">La línea punteada es tu punto de partida (tus primeras tomas).</p>' : ''}
-      <div class="dims">${dimsShown.map((d) => `<button class="dm ${D[d.id] < 60 ? 'low' : ''}" data-fc="${d.id}"><span>${esc(d.name)}</span><i><b style="width:${D[d.id]}%"></b></i><em>${D[d.id]}</em></button>`).join('')}</div>
-      <p class="hint">Toca un área para ver sus hallazgos.</p></section>
+      <div class="dims">${dimsShown.map((d) => `<button class="dm ${D[d.id] < 60 ? 'low' : ''}" data-fc="${d.id}"><span>${esc(d.name)}</span><i><b style="width:${D[d.id]}%"></b>${prevAvg && prevAvg[d.id] != null ? `<u style="left:${prevAvg[d.id]}%"></u>` : ''}</i><em>${D[d.id]}${prevAvg && prevAvg[d.id] != null && D[d.id] !== prevAvg[d.id] ? `<small class="${D[d.id] > prevAvg[d.id] ? 'up' : 'dn'}">${D[d.id] > prevAvg[d.id] ? '+' : ''}${D[d.id] - prevAvg[d.id]}</small>` : ''}</em></button>`).join('')}</div>
+      <p class="hint">Toca un área para ver sus hallazgos.${prevAvg ? ' La rayita blanca es tu promedio de las últimas tomas.' : ''}</p></section>
+    ${stripHTML(a)}${pausesHTML(a)}${thirdsHTML(a)}
     ${L && L.ok ? flowHTML(L) + vocabHTML(L) + connHTML(L) + sentHTML(L) : ''}
     <section class="nums">
       <div><b>${a.rate.wpm || '–'}</b><span>palabras por minuto</span></div>

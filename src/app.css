@@ -256,3 +256,21 @@ details.retx summary{cursor:pointer;color:var(--mute);font-size:.92rem}details.r
 /* En el celular: menos capas pesadas de la tarjeta gráfica, para dejar memoria a los modelos */
 @media (max-width:760px),(pointer:coarse){.card,.glass{backdrop-filter:none;-webkit-backdrop-filter:none;background:rgba(14,16,28,.86)}body::before{animation:none}.mic .orb-s{animation:none}}
 body.working::before{animation:none}
+.veil{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;color:var(--muted,#9aa3b2)}
+.veil svg{width:34px;height:34px;opacity:.8}.veil b{font-size:1.25rem;color:var(--text,#fff)}.veil span{max-width:30ch}
+.stage.pop{animation:pop .35s ease}
+.tplan{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:10px;counter-reset:tp}
+.tplan li{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px;border-radius:12px;background:var(--glass2);counter-increment:tp}
+.tplan li div{display:flex;flex-direction:column;gap:2px}.tplan li b::before{content:counter(tp) ". ";color:var(--c2)}
+.dm i{position:relative}.dm i u{position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff;opacity:.85;border-radius:1px}
+.dm em small{display:block;font-size:11px}.dm em small.up{color:var(--good,#34d399)}.dm em small.dn{color:var(--bad)}
+.strip{display:flex;align-items:flex-end;gap:3px;height:110px;border-bottom:1px solid var(--edge);padding-top:4px}
+.sb{flex:1;min-width:5px;height:100%;display:flex;flex-direction:column-reverse;justify-content:flex-start;background:none;border:none;padding:0;cursor:pointer;border-radius:3px}
+.sb:hover{background:var(--glass2)}.sb i{display:block;width:100%}.s-f{background:var(--bad)}.s-d{background:#fbbf24}.s-m{background:var(--c2)}
+.sx{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+.lg-f::before,.lg-d::before,.lg-m::before,.lg-ok::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.lg-f::before{background:var(--bad)}.lg-d::before{background:#fbbf24}.lg-m::before{background:var(--c2)}.lg-ok::before{background:var(--good,#34d399)}
+.hb2{display:grid;grid-template-columns:150px minmax(0,1fr) 28px;gap:8px;align-items:center;background:none;border:none;padding:0;font:inherit;color:var(--ink);cursor:pointer;text-align:left;font-size:14px}
+.hb2 i{display:flex;height:10px;border-radius:6px;overflow:hidden;background:var(--glass2)}.hb2 i b{display:block;height:100%}.hb2 i b.ok{background:var(--good,#34d399)}.hb2 i b.bad{background:#fbbf24}.hb2 em{text-align:right;font-style:normal;font-family:Grotesk,sans-serif}
+.thirds{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}.tbars{display:flex;gap:10px;align-items:flex-end;height:120px}
+.tb{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;gap:4px}.tb i{display:block;width:70%;border-radius:6px 6px 0 0;background:var(--grad)}.tb span{font-size:12px;color:var(--dim);text-align:center}.tb span b{display:block;color:var(--ink);font-size:14px}

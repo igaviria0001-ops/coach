@@ -24,6 +24,33 @@ const LA = (r, ctx = {}) => analyzeLanguage(r.a, ctx);
 const pl = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 const chipList = (arr) => `<div class="chips guide">${arr.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
 const findCompare = (a) => { const t = ' ' + a.words.map((w) => norm(w.w)).join(' ') + ' '; return [' es como ', ' como cuando ', ' parecido a ', ' imagina que ', ' imaginate ', ' es igual que '].filter((x) => t.includes(x)).length; };
+// ¿Esta palabra dicha es la palabra pedida? Misma raíz, o empieza igual (plural, diminutivo, verbo conjugado)
+const sameWord = (said, want) => { const a = norm(said), b = norm(want); if (!a || !b) return false; if (a === b || stem(said) === stem(want)) return true; const k = b.length > 5 ? b.slice(0, b.length - 2) : b; return a.startsWith(k) && a.length <= b.length + 4; };
+export function palabrasEval(a, ws) {
+  const end = a.dur || (ws[ws.length - 1].at + 10);
+  const shown = ws.filter((x) => x.at < end - 1.5); const n = Math.max(1, shown.length);
+  let smooth = 0, said = 0; const lat = [], missed = [], stuck = [];
+  shown.forEach((x, k) => {
+    const until = (shown[k + 1] ? shown[k + 1].at : end) + 2;
+    const hit = a.hasWords ? a.words.find((w) => w.s >= x.at - 0.3 && w.s <= until && sameWord(w.w, x.w)) : null;
+    if (hit) { said++; lat.push(Math.max(0, hit.s - x.at)); } else if (a.hasWords) missed.push(x.w);
+    const w1 = hit ? Math.max(hit.s, x.at + 1.5) : x.at + 4;
+    const freeze = a.pauses.some((p) => p.len >= 1.5 && p.at < w1 && p.at + p.len > x.at);
+    const eh = a.fillers.some((f) => f.kind === 'relleno' && f.t >= x.at - 0.2 && f.t <= w1 + 0.5);
+    if (freeze || eh) stuck.push(x.w); else smooth++;
+  });
+  const avgLat = lat.length ? lat.reduce((p, q) => p + q, 0) / lat.length : null;
+  const speed = avgLat == null ? 0 : Math.max(0, Math.min(1, (8 - avgLat) / 5)); // 3 s o menos: rapidísimo; 8 s o más: lento
+  const nf = nFill(a), fillPen = Math.min(20, Math.max(0, nf - 1) * 3); // una muletilla suelta en un minuto improvisando no resta
+  const score = a.hasWords ? said / n * 50 + smooth / n * 30 + speed * 20 - fillPen : smooth / n * 80 + 10 - fillPen;
+  const lines = [];
+  if (a.hasWords) lines.push(`Metiste ${said} de ${shown.length} palabras en tu discurso${missed.length ? ` (faltó: ${missed.join(', ')})` : ''}.`);
+  lines.push(stuck.length ? `Te quedaste en blanco al ver ${pl(stuck.length, 'palabra', 'palabras')}: ${stuck.join(', ')}. Si no se te ocurre cómo meterla, sigue hablando del tema y métela en la frase siguiente.` : `No te quedaste en blanco con ninguna palabra.`);
+  if (avgLat != null) lines.push(`Tardaste ${avgLat.toFixed(1)} s en promedio en meter cada palabra${avgLat <= 3.5 ? ': muy rápido.' : avgLat <= 6 ? '.' : '. La meta es meterla en la frase que estás diciendo.'}`);
+  lines.push(`${pl(nf, 'muletilla', 'muletillas')} en total.`);
+  if (!a.hasWords) lines.push(noWords);
+  return { score: clamp(score), metric: { key: 'palabras_metidas', value: a.hasWords ? said : smooth, label: a.hasWords ? 'palabras metidas' : 'palabras sin trabarte' }, lines };
+}
 const countStems = (a, stems) => a.words.filter((w) => stems.has(stem(w.w))).length;
 
 export const EXERCISES = {
@@ -84,18 +111,9 @@ export const EXERCISES = {
     name: 'Palabras al azar', trains: 'Pensar rápido', min: 1.5,
     desc: 'Como en el freestyle con palabras: hablas de un tema y cada 10 segundos aparece una palabra que tienes que meter, sin trabarte.',
     build: () => { const ws = shuffle(PALABRAS).slice(0, 6); return { takes: [{ title: 'Improvisa', html: `<p class="topic">${esc(freshTopic())}</p><p class="word" id="liveword">…</p>`, seconds: 60, words: ws.map((w, i) => ({ at: 5 + i * 10, w })) }] }; },
-    evaluate: ([r], b) => {
-      const a = r.a, ws = b.takes[0].words; let smooth = 0, said = 0;
-      for (const x of ws) {
-        const dud = a.pauses.some((p) => p.at >= x.at && p.at <= x.at + 2.5 && p.len >= 0.6) || a.fillers.some((f) => f.kind === 'relleno' && f.t >= x.at && f.t <= x.at + 2.5);
-        if (!dud) smooth++;
-        if (a.hasWords && a.words.some((w) => w.s >= x.at && w.s <= x.at + 9 && norm(w.w).startsWith(norm(x.w).slice(0, 4)))) said++;
-      }
-      const lines = [`Seguiste sin trabarte en ${smooth} de ${ws.length} palabras.`];
-      if (a.hasWords) lines.push(`Metiste ${said} de ${ws.length} palabras en tu discurso.`);
-      lines.push(`${nFill(a)} muletillas en total.`);
-      return { score: clamp((smooth / ws.length) * 70 + (a.hasWords ? (said / ws.length) * 30 : 30) - nFill(a) * 4), metric: { key: 'palabras', value: smooth, label: 'palabras sin trabarte' }, lines };
-    },
+    // Cada palabra: ¿la metiste (antes de que saliera la siguiente)?, ¿cuánto tardaste?, ¿te quedaste en blanco al verla?
+    // Una pausa corta para pensar es normal (en el habla natural hay una de 0,6 s cada pocos segundos); trabarse es quedarse callado 1,5 s o más, o llenar con "eh".
+    evaluate: ([r], b) => palabrasEval(r.a, b.takes[0].words),
   },
   ritmo: {
     name: 'Lectura con ritmo guía', trains: 'Velocidad', min: 2,
