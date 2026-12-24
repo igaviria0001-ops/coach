@@ -20,11 +20,13 @@ export const isPhone = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAg
 export const whSize = () => { const v = localStorage.getItem('wh-size'); return v === 'base' || v === 'q4' ? v : 'small'; };
 export const applyMlCfg = () => setMlCfg({ threads: isPhone() ? 1 : 0, lowmem: isPhone(), wh: whSize(), opt: localStorage.getItem('ml-opt') || '', noprepack: localStorage.getItem('ml-noprepack') === '1', ts: tsMode(), split: splitMode() });
 // En el celular Whisper va por mitades (codificador y luego decodificador, nunca los dos cargados a la vez)
-export const splitMode = () => { const v = localStorage.getItem('ml-split'); return v ? v === '1' : isPhone(); };
+export const splitMode = () => { const v = localStorage.getItem('ml-split'); return v ? v === '1' : (isPhone() || (navigator.deviceMemory || 4) < 8); };
 // Tiempos por palabra con las atenciones de Whisper cuestan ~1.300 MB extra: en el celular (o equipos con poca memoria)
 // Whisper da frases con su tiempo y la app ubica cada palabra dentro de la frase según dónde suena la voz.
 export const tsMode = () => localStorage.getItem('ml-ts') || ((isPhone() || (navigator.deviceMemory || 4) < 8) ? 'seg' : 'word');
 applyMlCfg();
+// Con la versión por mitades el Equilibrado completo ya no se queda sin memoria: si el celular había pasado solo al liviano, vuelve al completo una vez
+try { if (!localStorage.getItem('mem-v3')) { if (localStorage.getItem('wh-size') === 'base' && +(localStorage.getItem('mem-crash') || 0) >= 2) { localStorage.setItem('wh-size', 'small'); localStorage.setItem('mem-back', '1'); } localStorage.removeItem('mem-crash'); localStorage.removeItem('mem-fallback'); localStorage.setItem('mem-v3', '1'); applyMlCfg(); } } catch (e) { void e; }
 // Marca mientras Whisper trabaja: si al abrir de nuevo la marca sigue ahí con la app en pantalla, el navegador la cerró por memoria.
 export function busyMark(on) { try { if (on) localStorage.setItem('asr-busy', JSON.stringify({ wh: whSize(), ts: tsMode(), t: Date.now(), hidden: document.visibilityState === 'hidden' })); else localStorage.removeItem('asr-busy'); } catch (e) { void e; } }
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { try { const b = JSON.parse(localStorage.getItem('asr-busy') || 'null'); if (b && document.visibilityState === 'hidden') { b.hidden = true; localStorage.setItem('asr-busy', JSON.stringify(b)); } } catch (e) { void e; } });
@@ -152,9 +154,10 @@ function dropLoops(words) {
 // Whisper en el trabajador aparte: la pantalla sigue fluida y la barra avanza según lo que tarda cada trozo en este equipo.
 // Por mitades: primero el codificador de todos los trozos, se libera esa memoria, y luego el decodificador.
 async function whisperSplit(pcm16k, onProgress, onStatus) {
-  const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1; const E = 0.42;
+  const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1;
   const tickFor = (est, len, at) => { const t0 = performance.now(); const expect = est * (0.55 + 0.45 * Math.min(1, len / 25)); return setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); at(Math.min(0.97, f)); }, 150); };
-  let ee = +localStorage.getItem('wh-ms-e') || 7000, ed = +localStorage.getItem('wh-ms-d') || 9000;
+  let ee = +localStorage.getItem('wh-ms-e') || 16000, ed = +localStorage.getItem('wh-ms-d') || 11000;
+  const E = Math.min(0.75, Math.max(0.3, ee / (ee + ed))); // parte de la barra para el oído, según lo que tardó la vez anterior
   const encs = [];
   for (let c = 0; c < n; c++) {
     const len = (cuts[c + 1] - cuts[c]) / 16000; const t0 = performance.now();
