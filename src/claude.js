@@ -54,7 +54,9 @@ export function correctionPrompt(a, D, ctx = {}, R = null, hist = [], X = null) 
   const dims = D ? Object.keys(DN).filter((k) => D[k] != null).map((k) => `${DN[k]} ${D[k]}`).join(', ') : '';
   const fixes = R && R.S ? R.S.fixes.map((f) => f.title) : [];
   const more = R && R.F ? R.F.filter((f) => f.kind === 'mejorar' && !fixes.includes(f.title)).slice(0, 5).map((f) => f.title) : [];
-  const goods = R && R.S ? R.S.goods.map((f) => f.title) : [];
+  // Fortalezas que midió la app, con su dato y el momento donde se oye (para que Claude las confirme con evidencia)
+  const goodF = R && R.F ? R.F.filter((f) => f.kind === 'fuerte').sort((x, y) => y.w - x.w).slice(0, 6) : [];
+  const goods = goodF.map((f) => `${f.title}${f.moments && f.moments[0] ? ` (se oye en ${mm(f.moments[0].t0)})` : ''}`);
   const L = R && R.L && R.L.ok ? R.L : null;
   const extra = L ? `; palabras clave: ${L.keywords.slice(0, 4).map((k) => k.form).join(', ') || '—'}; registro ${L.register.label}; ${L.nConnTypes} tipos de conectores` : '';
   const histTxt = hist.length ? `\nSe repite en mis últimas tomas: ${hist.join('; ')}.` : '';
@@ -68,15 +70,18 @@ Dificultad y qué es razonable esperar: ${g ? `${g.lvl}; ${g.expect}` : 'evalúa
 ${topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : ''}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}`.replace(/\n+$/, '') : '';
   const judge = read ? 'Es un ejercicio de lectura: el texto no es mío, así que no juzgues las ideas. Evalúa solo cómo lo dije: ritmo, pausas, énfasis, tono y articulación.' : g ? `Evalúa sobre todo: ${g.judge}.` : 'Evalúa si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje.';
   const out1 = read ? READ_OUT : g ? g.out : 'Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas';
-  return `Eres mi coach de oratoria. Responde en español, en máximo 300 palabras, sin saludo ni introducción.
+  return `Eres mi coach de oratoria. Responde en español, en máximo 380 palabras, sin saludo ni introducción.
 Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.${exBlock}
 Mi app ya midió (0 a 100): ${dims || 'sin datos'}. General ${D ? D.general : '?'}.
-Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}. Lo que hago bien: ${goods.join('; ') || '—'}.${histTxt}
+Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}.
+Fortalezas que midió mi app: ${goods.join('; ') || 'ninguna clara'}.${histTxt}
 Transcripción automática (puede tener errores; [ ] = muletilla, / = pausa larga): "${text}"
 No repitas lo que mi app ya dijo. Compleméntalo. ${judge} Cita mis palabras.
-1) ${out1}.
-2) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
-3) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
+Responde con estas cuatro partes y estos títulos:
+1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}${g ? ` (${g.judge})` : ''}. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo.
+2) ${out1}.
+3) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
+4) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
 }
 
 // Un solo mensaje que trae muchas preguntas o temas: se pegan en la app y duran muchas sesiones.
