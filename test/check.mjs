@@ -133,3 +133,21 @@ console.log('ok: palabras dentro de frases');
   assert.ok(at.some((t) => t > 3.5 && t < 4.1), 'el silencio no contó como pausa: ' + at.join(','));
   console.log('ok: pausas reales');
 }
+
+// El mensaje para Claude de una toma de Palabras al azar lleva el tema inicial, las palabras y el tiempo
+{
+  const { EXERCISES, promptInfo } = await import('../src/exercises.js');
+  const { correctionPrompt } = await import('../src/claude.js');
+  const { fullReport } = await import('../src/insights.js');
+  const e = EXERCISES.palabras; const built = e.build({});
+  built.takes[0].html = built.takes[0].html.replace(/<p class="topic">[\s\S]*?<\/p>/, '<p class="topic">Consejos para enfrentarse a un juzgado serio</p>');
+  const ws = built.takes[0].words; const txt = `primero hay que llegar puntual porque el juez nota un ${ws[0].w} y después hablar claro como una ${ws[1].w}`;
+  const words = txt.split(' ').map((w, i) => ({ w, start: 1 + i * 1.3, end: 1.3 + i * 1.3 }));
+  const a2 = analyze(new Float32Array(16000 * 30), words, { punct: false });
+  const P = promptInfo(built, a2); const R = fullReport(a2, { type: 'general', mode: 'improvisado' });
+  const out = correctionPrompt(a2, R.D, { type: 'general', mode: 'improvisado', typeName: 'una charla' }, R, [], { kind: 'palabras', name: e.name, trains: e.trains, desc: e.desc, prompt: P, ex: { score: 80, lines: [] } });
+  assert.ok(out.includes('Consejos para enfrentarse a un juzgado serio'), 'falta el tema en el mensaje');
+  for (const w of ws) assert.ok(out.includes(`«${w.w}»`), 'falta la palabra ' + w.w);
+  assert.ok(/pide 60 s/.test(out) && /cada 10 s/.test(out), 'falta el tiempo');
+  console.log('ok: mensaje para Claude con tema, palabras y tiempo');
+}

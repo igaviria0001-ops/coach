@@ -6,7 +6,7 @@ import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDou
 import * as ML from './ml.js';
 import { deviceInfo, trailStart, trailStep, trailEnd, lastTrail, totalMem } from './diag.js';
 const { onMem } = ML;
-import { EXERCISES, CATEGORIES, findPrompt, palabrasEval } from './exercises.js';
+import { EXERCISES, CATEGORIES, findPrompt, palabrasEval, promptInfo } from './exercises.js';
 import { CATALOG } from './fillers.js';
 import { pick } from './content.js';
 import { freshTopic } from './topics.js';
@@ -315,17 +315,6 @@ async function deepen(a, ctx) {
   const fin = await finalize(a, ctx, sem); busyStage('rep', 1);
   return { sem, fin };
 }
-// Lo que le tocó a la persona en la toma (temas o preguntas y palabras), con dónde dijo cada palabra, para mostrarlo en el informe
-const unhtml = (h) => String(h).replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-function promptInfo(built, a, topic = '') {
-  const topics = topic ? [topic] : built.takes.map((t) => { const m = /<p class="topic">([\s\S]*?)<\/p>/.exec(t.html || ''); return m ? unhtml(m[1]) : null; }).filter(Boolean);
-  const last = built.takes[built.takes.length - 1]; const ws = last.words || (built.words || []).map((w) => ({ w }));
-  const found = ws.length ? findPrompt(a, ws.map((x) => (typeof x === 'string' ? { w: x } : x))) : [];
-  // Todo lo que la app mostró o dijo en cada parte (consignas, temas, preguntas, textos, partes con tiempo), para que el informe y el mensaje para Claude tengan el contexto exacto
-  const takes = built.takes.map((t) => ({ title: t.title || '', seconds: t.seconds || 0, said: t.speakFirst || '', text: unhtml(t.karaoke ? t.karaoke.map((k) => k.w).join(' ') : t.html || '').replace(/\s*…\s*$/, '').slice(0, 700), prep: t.prep ? t.prep.map((x) => ({ k: x.k, hint: x.hint, at: x.at })) : null, intent: t.intent || null }));
-  const extra = { banned: built.banned || null, sit: built.sit ? { s: built.sit.s, a: built.sit.a, b: built.sit.b } : null, target: built.target || null };
-  return topics.length || found.length || takes.length ? { topics: [...new Set(topics)], words: found, takes, extra } : null;
-}
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;
   for (const r of results) Object.assign(r, await analyzeTake(r.pcm, r.take, null, results.length > 1 ? `Analizando la toma ${results.indexOf(r) + 1} de ${results.length}` : 'Analizando tu voz'));
@@ -395,7 +384,7 @@ async function sessionView(id) {
   const blob = await store.getAudio(id); const aurl = blob ? URL.createObjectURL(blob) : '';
   const b0 = baseline(sessions); const base = b0 && b0.dims ? b0.dims : null;
   const R0 = fullReport(a, { ...s.ctx, sem: s.sem || null });
-  const prompt = a.hasWords ? correctionPrompt(a, R0.D, { ...s.ctx, typeName: (TYPES[s.ctx.type] || TYPES.general).as || (TYPES[s.ctx.type] || TYPES.general).name.toLowerCase() }, R0, historyPattern(id), { kind: s.kind, name: (EXERCISES[s.kind] || {}).name, trains: (EXERCISES[s.kind] || {}).trains, desc: (EXERCISES[s.kind] || {}).desc, prompt: s.prompt, ex: s.ex }) : '';
+  const prompt = a.hasWords ? correctionPrompt(a, R0.D, { ...s.ctx, typeName: (TYPES[s.ctx.type] || TYPES.general).as || (TYPES[s.ctx.type] || TYPES.general).name.toLowerCase() }, R0, historyPattern(id), { kind: s.kind, name: (EXERCISES[s.kind] || {}).name, trains: (EXERCISES[s.kind] || {}).trains, desc: (EXERCISES[s.kind] || {}).desc, prompt: s.prompt, ex: s.ex, secs: (() => { try { const b = EXERCISES[s.kind] && s.kind !== 'libre' ? EXERCISES[s.kind].build({ last: lastLibre() }) : null; return b && b.takes ? b.takes.map((t) => t.seconds || 0) : null; } catch (e) { return null; } })() }) : '';
   const exLine = s.ex ? `<section class="card"><h3>${icon('train')} Nota del reto ${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Entrenamiento')}: ${s.ex.score}/100</h3><p class="hint">Mide solo lo que pedía el reto. La nota grande de arriba mide cómo hablaste en general.</p><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
   const actions = `<div class="row2"><button class="btn" data-go="ex:repite:${id}" ${a.hasWords ? '' : 'disabled'}>Repetir mi frase más floja</button><button class="btn" data-go="ex:libre">${icon('mic')} Otra toma</button></div>`;
   const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions, prevAvg: recentAvg(5, id) });
@@ -616,7 +605,8 @@ document.addEventListener('click', async (ev) => {
     const list = inp.value.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 12); if (!list.length) { toast('Escribe al menos una palabra.'); return; }
     const s = sessions.find((x) => x.id === m[1]) || await store.getSession(m[1]); if (!s) return;
     const ws = list.map((w, i) => ({ w, at: s.kind === 'palabras' ? 5 + i * 10 : null }));
-    s.prompt = { topics: (s.prompt && s.prompt.topics) || [], words: findPrompt(s.analysis, ws) };
+    const tp = (($('#ptin') || {}).value || '').trim();
+    s.prompt = { ...(s.prompt || {}), topics: tp ? [tp] : (s.prompt && s.prompt.topics) || [], words: findPrompt(s.analysis, ws) };
     if (s.kind === 'palabras' && s.ex) { const e2 = palabrasEval(s.analysis, ws); s.ex = { score: e2.score, lines: e2.lines, metric: e2.metric }; }
     await store.saveSession(s); await refresh(); sessionView(s.id); return;
   }

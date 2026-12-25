@@ -422,3 +422,15 @@ export const dailyPlan = (weakKey) => {
   const map = { fluidez: 'minuto', pausas: 'pausas', ritmo: 'ritmo', tono: 'intenciones', volumen: 'proyeccion', estiradas: 'cambia' };
   return ['vocal', map[weakKey] || 'minuto', 'libre'];
 };
+
+// Lo que le tocó a la persona en la toma (temas o preguntas y palabras), con dónde dijo cada palabra, para mostrarlo en el informe
+const unhtml = (h) => String(h).replace(/<[^>]+>/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+export function promptInfo(built, a, topic = '') {
+  const topics = topic ? [topic] : built.takes.map((t) => { const m = /<p class="topic">([\s\S]*?)<\/p>/.exec(t.html || ''); return m ? unhtml(m[1]) : null; }).filter(Boolean);
+  const last = built.takes[built.takes.length - 1]; const ws = last.words || (built.words || []).map((w) => ({ w }));
+  const found = ws.length ? findPrompt(a, ws.map((x) => (typeof x === 'string' ? { w: x } : x))) : [];
+  // Todo lo que la app mostró o dijo en cada parte (consignas, temas, preguntas, textos, partes con tiempo), para que el informe y el mensaje para Claude tengan el contexto exacto
+  const takes = built.takes.map((t) => ({ title: t.title || '', seconds: t.seconds || 0, said: t.speakFirst || '', text: unhtml(t.karaoke ? t.karaoke.map((k) => k.w).join(' ') : t.html || '').replace(/\s*…\s*$/, '').slice(0, 700), prep: t.prep ? t.prep.map((x) => ({ k: x.k, hint: x.hint, at: x.at })) : null, intent: t.intent || null }));
+  const extra = { banned: built.banned || null, sit: built.sit ? { s: built.sit.s, a: built.sit.a, b: built.sit.b } : null, target: built.target || null };
+  return topics.length || found.length || takes.length ? { topics: [...new Set(topics)], words: found, takes, extra } : null;
+}
