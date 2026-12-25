@@ -78,7 +78,7 @@ Fortalezas que midió mi app: ${goods.join('; ') || 'ninguna clara'}.${histTxt}
 Transcripción automática (puede tener errores; [ ] = muletilla, / = pausa larga): "${text}"
 No repitas lo que mi app ya dijo. Compleméntalo. ${judge} Cita mis palabras.
 Responde con estas cuatro partes y estos títulos:
-1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}${g ? ` (${g.judge})` : ''}. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo.
+1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}, según lo que se evalúa arriba. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo.
 2) ${out1}.
 3) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
 4) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
