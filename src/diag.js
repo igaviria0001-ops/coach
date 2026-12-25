@@ -10,7 +10,7 @@ export async function deviceInfo() {
   try {
     if (n.gpu) { const a = await n.gpu.requestAdapter(); if (a) { const i = a.info || (a.requestAdapterInfo ? await a.requestAdapterInfo() : {}); out.webgpu = `sí · ${[i.vendor, i.architecture, i.description].filter(Boolean).join(' ') || 'adaptador'} · buffer máx ${Math.round(a.limits.maxBufferSize / 1048576)} MB · f16 ${a.features.has('shader-f16') ? 'sí' : 'no'}`; } else out.webgpu = 'existe, pero sin adaptador'; } else out.webgpu = 'no';
   } catch (e) { out.webgpu = 'error: ' + (e && e.message); }
-  try { const e = await n.storage.estimate(); out.espacio = `${(e.usage / 1e9).toFixed(2)} de ${(e.quota / 1e9).toFixed(1)} GB`; } catch (e) { void e; }
+  try { const e = await n.storage.estimate(); out.espacio = `la app usa ${(e.usage / 1e9).toFixed(2)} GB de ${(e.quota / 1e9).toFixed(1)} GB permitidos (no es lo libre del celular)`; } catch (e) { void e; }
   try { out.instalada = matchMedia('(display-mode: standalone)').matches ? 'sí' : 'no'; } catch (e) { void e; }
   return out;
 }

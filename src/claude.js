@@ -7,7 +7,40 @@ const cut = (t, n) => { const w = t.split(/\s+/); return w.length <= n ? t : w.s
 // (lo que la app no puede juzgar: si las ideas convencen, si el razonamiento se sostiene, cómo quedaría mejor dicho).
 const DN = { fluidez: 'fluidez', ritmo: 'ritmo', voz: 'voz', claridad: 'claridad', vocabulario: 'vocabulario', estructura: 'estructura', coherencia: 'coherencia', registro: 'registro', seguridad: 'seguridad', publico: 'público' };
 const MN = { improvisado: 'improvisado', preparado: 'preparado', leido: 'leído en voz alta' };
-export function correctionPrompt(a, D, ctx = {}, R = null, hist = []) {
+// Qué se puede esperar de cada ejercicio y qué tiene que mirar Claude en él
+const G = (lvl, expect, judge, out) => ({ lvl, expect, judge, out });
+const IMPRO_OUT = 'Cómo lo habría resuelto alguien muy bueno improvisando con lo mismo que me tocó (en mi voz, sin pasarse del tiempo) y qué truco mental usar para arrancar rápido';
+const READ_OUT = 'Qué hacer distinto con la voz al leer, frase por frase donde falló';
+const EX_GUIDE = {
+  libre: G('base', 'una charla libre; se espera un mensaje claro con inicio, desarrollo y cierre', 'si la idea central se entiende, el orden, si los ejemplos sirven y si convence', 'Mi discurso reescrito con mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas'),
+  minuto: G('intermedio', 'un minuto sobre un tema al azar sin preparación; lo normal es alguna duda, el reto es no llenarla con muletillas', 'dónde y por qué me salieron muletillas (en qué tipo de frase), y si el contenido se sostuvo un minuto', 'Las frases donde metí muletillas, reescritas con la pausa en su lugar'),
+  cambia: G('intermedio', 'repetir mis frases cambiando cada muletilla por un silencio', 'si quedó alguna muletilla y si las pausas quedaron en lugares naturales', 'Las frases limpias, marcando con / dónde va la pausa'),
+  repite: G('básico', 'repetir mi frase más floja mejor que antes', 'si la frase quedó firme, sin muletillas y cerrando con tono bajo', 'La frase mejorada en dos versiones posibles'),
+  palabras: G('exigente', 'improvisar un minuto sobre un tema y meter con sentido una palabra que aparece cada 10 segundos, sin tiempo para pensar; es pensamiento rápido, como el freestyle con palabras, así que algo de duda es normal', 'si metí cada palabra con sentido o a la fuerza, qué tan rápido la integré, si me mantuve en el tema mientras las metía y si el discurso siguió teniendo hilo', IMPRO_OUT),
+  historia3: G('exigente', 'inventar al momento una historia con inicio, problema y final usando tres palabras al azar', 'si la historia tiene inicio, problema y final, si las tres palabras están bien integradas y si se entiende y engancha', IMPRO_OUT),
+  coherencia: G('intermedio', 'hablar de un tema metiendo tres palabras al azar con sentido, sin salirme del tema', 'si las palabras se conectaron con el tema o quedaron sueltas, y si se mantuvo el hilo', IMPRO_OUT),
+  prep: G('intermedio', 'improvisar un minuto en cuatro partes: idea, razón, ejemplo y cierre', 'si se notan las cuatro partes, si la razón sostiene la idea y si el ejemplo es concreto', IMPRO_OUT),
+  contrario: G('exigente', 'defender una postura 40 segundos y luego atacarla otros 40, sin preparación', 'la calidad de las razones en cada lado, si di ejemplos, y si el segundo lado fue igual de sólido o solo negué el primero', 'Las mejores dos razones que pude haber dado a favor y en contra, y cómo decirlas'),
+  nino: G('intermedio', 'explicar algo difícil como para un niño de 8 años, improvisando', 'si un niño de verdad lo entendería: palabras, largo de frases, ejemplo cotidiano', 'Mi explicación reescrita para un niño de 8 años'),
+  experto: G('intermedio', 'hablar un minuto de un tema raro sonando experto, aunque invente', 'si sonó seguro: frases de duda, afirmaciones firmes, datos o detalles concretos', 'Mis frases más dudosas reescritas para sonar experto'),
+  vende: G('intermedio', 'vender un objeto al azar en 45 segundos, improvisando', 'si enganché al inicio, si hablé de lo que gana quien escucha y si cerré pidiendo algo', 'Mi venta reescrita en 45 segundos'),
+  rapidas: G('exigente', 'cuatro preguntas de entrevista de 25 segundos cada una, respondiendo al instante', 'si respondí directo, si mi respuesta tuvo un ejemplo y si cerré firme; la transcripción es solo de la última respuesta', 'Una respuesta modelo, corta, para cada pregunta'),
+  simulacion: G('exigente', 'tres preguntas de 45 segundos respondiendo bajo presión', 'si respondí lo que se preguntó, estructura y seguridad; la transcripción es solo de la última respuesta', 'Una respuesta modelo para cada pregunta'),
+  sinonimos: G('intermedio', 'hablar de un tema sin las palabras que más repito', 'si encontré buenas alternativas o di rodeos, y la variedad del vocabulario', 'Mis frases con palabras más precisas y variadas'),
+  precision: G('intermedio', 'explicar algo concreto sin palabras vagas', 'cada palabra vaga y qué palabra precisa iba en su lugar', 'Mis frases con las palabras vagas cambiadas por precisas'),
+  conectores: G('intermedio', 'un minuto usando al menos 4 tipos de conectores', 'si los conectores unen ideas de verdad o están de adorno', 'Mi texto con conectores mejor elegidos'),
+  registro: G('intermedio', 'decir lo mismo informal y luego formal; la transcripción es de la versión formal', 'si la versión formal suena formal de verdad: palabras, tratamiento, conectores', 'Mi versión formal reescrita'),
+  apertura: G('intermedio', 'tres comienzos de 20 segundos: con pregunta, dato e historia; la transcripción es del último', 'si cada comienzo engancha y en qué segundo se pierde la atención', 'Tres comienzos mejores para el mismo tema'),
+  cierre: G('básico', 'un cierre de 25 segundos: anunciar el final, resumir y pedir algo', 'si el cierre se siente final, si resume en una frase y si pide algo concreto', 'Mi cierre reescrito'),
+  concision: G('intermedio', 'explicar una idea en 60 segundos y luego en 30; la transcripción es de la versión de 30', 'si la versión corta conservó lo esencial y qué sobraba', 'La idea en 30 segundos y en una sola frase'),
+  seguridad: G('intermedio', 'defender una postura 45 segundos sin frases de duda', 'cada frase que resta seguridad y si las razones sostienen la postura', 'Mis frases dudosas reescritas con seguridad'),
+  publico: G('intermedio', 'presentar 45 segundos hablándole a la gente', 'si hubo pregunta al público, un "imaginen" y si hablé de "ustedes" o "nosotros"', 'Mi presentación reescrita para conectar con el público'),
+  ascensor: G('intermedio', 'presentarme o presentar una idea en 30 segundos', 'quién soy, qué propongo, por qué importa y qué pido; si cabe en 30 segundos', 'Mi discurso de ascensor reescrito en 30 segundos'),
+  sinconector: G('intermedio', 'un minuto sin "entonces", "o sea", "pues", "bueno", usando conectores reales', 'cada muletilla de conexión y qué conector iba en su lugar', 'Mis frases con conectores reales'),
+};
+const READ_EX = new Set(['ritmo', 'pausas', 'trabalenguas', 'guion', 'intenciones', 'clave', 'proyeccion', 'vocal', 'escucha']);
+const mm = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+export function correctionPrompt(a, D, ctx = {}, R = null, hist = [], X = null) {
   // transcripción con marcas: [eh] muletilla, / pausa larga. Si es larga: principio y final.
   const fillAt = new Set(); for (const f of a.fillers || []) if (f.i >= 0 && f.kind !== 'estirada') for (let k = 0; k < Math.max(1, f.n); k++) fillAt.add(f.i + k);
   const W = a.words || []; const tk = [];
@@ -25,15 +58,25 @@ export function correctionPrompt(a, D, ctx = {}, R = null, hist = []) {
   const L = R && R.L && R.L.ok ? R.L : null;
   const extra = L ? `; palabras clave: ${L.keywords.slice(0, 4).map((k) => k.form).join(', ') || '—'}; registro ${L.register.label}; ${L.nConnTypes} tipos de conectores` : '';
   const histTxt = hist.length ? `\nSe repite en mis últimas tomas: ${hist.join('; ')}.` : '';
-  return `Eres mi coach de oratoria. Responde en español, en máximo 230 palabras, sin saludo ni introducción.
-Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.
+  // El ejercicio: qué era, qué se puede esperar, lo que me tocó y qué evaluar
+  const g = X && X.kind ? EX_GUIDE[X.kind] : null; const read = X && READ_EX.has(X.kind);
+  const P = X && X.prompt; const topics = (P && P.topics) || [];
+  const wl = P && (P.words || []).length ? P.words.map((w) => `«${w.w}» ${w.at != null ? `(apareció en ${mm(w.at)}; ` : '('}${w.i >= 0 ? `la dije en ${mm(w.t)})` : 'no la encontré en la transcripción)'}`).join(', ') : '';
+  const exBlock = X && X.kind && X.kind !== 'libre' ? `
+Ejercicio: «${X.name}» (entrena ${String(X.trains || '').toLowerCase()}). ${X.desc || ''}
+Dificultad y qué es razonable esperar: ${g ? `${g.lvl}; ${g.expect}` : 'evalúalo según lo que pide el ejercicio'}. Júzgame con esa vara, no como un discurso preparado.
+${topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : ''}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}`.replace(/\n+$/, '') : '';
+  const judge = read ? 'Es un ejercicio de lectura: el texto no es mío, así que no juzgues las ideas. Evalúa solo cómo lo dije: ritmo, pausas, énfasis, tono y articulación.' : g ? `Evalúa sobre todo: ${g.judge}.` : 'Evalúa si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje.';
+  const out1 = read ? READ_OUT : g ? g.out : 'Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas';
+  return `Eres mi coach de oratoria. Responde en español, en máximo 300 palabras, sin saludo ni introducción.
+Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.${exBlock}
 Mi app ya midió (0 a 100): ${dims || 'sin datos'}. General ${D ? D.general : '?'}.
 Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}. Lo que hago bien: ${goods.join('; ') || '—'}.${histTxt}
 Transcripción automática (puede tener errores; [ ] = muletilla, / = pausa larga): "${text}"
-No repitas lo que mi app ya dijo. Compleméntalo:
-1) Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas.
-2) Lo que una app no puede juzgar: si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje. Cita mis palabras.
-3) Tres ajustes concretos para mi próxima toma.`;
+No repitas lo que mi app ya dijo. Compleméntalo. ${judge} Cita mis palabras.
+1) ${out1}.
+2) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
+3) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
 }
 
 // Un solo mensaje que trae muchas preguntas o temas: se pegan en la app y duran muchas sesiones.

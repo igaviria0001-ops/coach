@@ -392,7 +392,7 @@ async function sessionView(id) {
   const blob = await store.getAudio(id); const aurl = blob ? URL.createObjectURL(blob) : '';
   const b0 = baseline(sessions); const base = b0 && b0.dims ? b0.dims : null;
   const R0 = fullReport(a, { ...s.ctx, sem: s.sem || null });
-  const prompt = a.hasWords ? correctionPrompt(a, R0.D, { ...s.ctx, typeName: (TYPES[s.ctx.type] || TYPES.general).as || (TYPES[s.ctx.type] || TYPES.general).name.toLowerCase() }, R0, historyPattern(id)) : '';
+  const prompt = a.hasWords ? correctionPrompt(a, R0.D, { ...s.ctx, typeName: (TYPES[s.ctx.type] || TYPES.general).as || (TYPES[s.ctx.type] || TYPES.general).name.toLowerCase() }, R0, historyPattern(id), { kind: s.kind, name: (EXERCISES[s.kind] || {}).name, trains: (EXERCISES[s.kind] || {}).trains, desc: (EXERCISES[s.kind] || {}).desc, prompt: s.prompt, ex: s.ex }) : '';
   const exLine = s.ex ? `<section class="card"><h3>${icon('train')} Nota del reto ${esc(EXERCISES[s.kind] ? EXERCISES[s.kind].name : 'Entrenamiento')}: ${s.ex.score}/100</h3><p class="hint">Mide solo lo que pedía el reto. La nota grande de arriba mide cómo hablaste en general.</p><ul class="lines">${s.ex.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul></section>` : '';
   const actions = `<div class="row2"><button class="btn" data-go="ex:repite:${id}" ${a.hasWords ? '' : 'disabled'}>Repetir mi frase más floja</button><button class="btn" data-go="ex:libre">${icon('mic')} Otra toma</button></div>`;
   const { html, R } = reportHTML(s, { hasAudio: !!blob, base, prompt, extra: exLine + (blob ? retxCard(a) : '') + actions, prevAvg: recentAvg(5, id) });
