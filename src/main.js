@@ -361,16 +361,17 @@ function retxCard(a) {
 async function retranscribe(id, eng) {
   const s = sessions.find((x) => x.id === id) || await store.getSession(id); const blob = await store.getAudio(id); if (!s || !blob) return;
   const pcm = await decodeFile(new File([blob], 'toma.wav'));
-  current = { busy: true };
+  current = { busy: true }; let ended = false;
   try {
     const r = await analyzeTake(pcm, null, eng, 'Pasando a texto otra vez');
     if (!r) return;
-    if (r.a.engine !== eng) { toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
+    if (r.a.engine !== eng) { trailEnd(false); ended = true; toast('No se pudo usar ese motor. Dejé la transcripción que tenías.', 4000); return; }
     s.analysis = r.a;
     if (s.prompt && (s.prompt.words || []).length) { s.prompt.words = findPrompt(r.a, s.prompt.words.map(({ w, at }) => ({ w, at }))); if (s.kind === 'palabras' && s.ex) { const e2 = palabrasEval(r.a, s.prompt.words.filter((x) => x.at != null).map(({ w, at }) => ({ w, at }))); s.ex = { score: e2.score, lines: e2.lines, metric: e2.metric }; } }
     const { sem, fin } = await deepen(r.a, s.ctx || { type: 'general', topic: s.kind === 'libre' ? s.topic || '' : '', mode: 'preparado' }); s.sem = sem; s.scores = fin.scores; s.feedback = fin.feedback;
-    await store.saveSession(s); await refresh();
-  } finally { current = null; sessionView(id); }
+    await store.saveSession(s); trailEnd(true); ended = true; await refresh();
+  } catch (err) { console.error(err); trailEnd(false); ended = true; toast('No pude recalcularla. Tu toma y su informe anterior siguen guardados.', 4500);
+  } finally { if (!ended) trailEnd(false); current = null; sessionView(id); }
 }
 function confirmView(title, msg, yes, no) {
   return new Promise((res) => {
@@ -428,7 +429,7 @@ async function equipoView() {
   let trHtml = '<p class="hint">Todavía no hay análisis registrados.</p>';
   if (tr) {
     const st = tr.steps || []; const peakW = Math.max(0, ...st.map((x) => x.pico || x.wasm || 0)); const peakT = Math.max(0, ...st.map((x) => x.total || 0));
-    trHtml = `<p><b>${tr.done ? `El último análisis terminó ${esc(tr.done)}.` : 'El último análisis NO terminó: el navegador lo cerró.'}</b></p><p class="hint">${esc(new Date(tr.start).toLocaleString())} · ${esc(JSON.stringify(tr.info))} · memoria de modelos máx. ${peakW} MB${peakT ? ` · total máx. ${peakT} MB` : ''}</p><ol class="lines" style="font:12px monospace">${st.slice(-30).map((x) => `<li>${x.t}s${x.t2 ? '–' + x.t2 + 's' : ''} · ${esc(x.stage2 || x.stage)} · modelos ${x.wasm ?? '?'} MB${x.total ? ` · total ${x.total} MB` : ''}</li>`).join('')}</ol>`;
+    trHtml = `<p><b>${tr.done ? `El último análisis terminó ${esc(tr.done)}.` : 'El último análisis NO terminó: la app se cerró antes de acabar (por falta de memoria o porque se salió de ella).'}</b></p><p class="hint">${esc(new Date(tr.start).toLocaleString())} · ${esc(JSON.stringify(tr.info))} · memoria de modelos máx. ${peakW} MB${peakT ? ` · total máx. ${peakT} MB` : ''}</p><ol class="lines" style="font:12px monospace">${st.slice(-30).map((x) => `<li>${x.t}s${x.t2 ? '–' + x.t2 + 's' : ''} · ${esc(x.stage2 || x.stage)} · modelos ${x.wasm ?? '?'} MB${x.total ? ` · total ${x.total} MB` : ''}</li>`).join('')}</ol>`;
   }
   const text = `Equipo:\n${Object.entries(info).map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nÚltimo análisis:\n${tr ? JSON.stringify(tr) : 'ninguno'}`;
   app.innerHTML = `<header class="bar"><a href="#ajustes" class="back">${icon('back')} Ajustes</a><p class="kicker">Informe técnico</p><h1>Tu equipo</h1><p class="sub">Si la app se cierra al analizar, aquí queda dónde iba y cuánta memoria usaba. Sirve para corregirlo.</p></header>
