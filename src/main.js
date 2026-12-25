@@ -321,7 +321,10 @@ function promptInfo(built, a, topic = '') {
   const topics = topic ? [topic] : built.takes.map((t) => { const m = /<p class="topic">([\s\S]*?)<\/p>/.exec(t.html || ''); return m ? unhtml(m[1]) : null; }).filter(Boolean);
   const last = built.takes[built.takes.length - 1]; const ws = last.words || (built.words || []).map((w) => ({ w }));
   const found = ws.length ? findPrompt(a, ws.map((x) => (typeof x === 'string' ? { w: x } : x))) : [];
-  return topics.length || found.length ? { topics: [...new Set(topics)], words: found } : null;
+  // Todo lo que la app mostró o dijo en cada parte (consignas, temas, preguntas, textos, partes con tiempo), para que el informe y el mensaje para Claude tengan el contexto exacto
+  const takes = built.takes.map((t) => ({ title: t.title || '', seconds: t.seconds || 0, said: t.speakFirst || '', text: unhtml(t.karaoke ? t.karaoke.map((k) => k.w).join(' ') : t.html || '').replace(/\s*…\s*$/, '').slice(0, 700), prep: t.prep ? t.prep.map((x) => ({ k: x.k, hint: x.hint, at: x.at })) : null, intent: t.intent || null }));
+  const extra = { banned: built.banned || null, sit: built.sit ? { s: built.sit.s, a: built.sit.a, b: built.sit.b } : null, target: built.target || null };
+  return topics.length || found.length || takes.length ? { topics: [...new Set(topics)], words: found, takes, extra } : null;
 }
 async function processAll() {
   const { id, e, built, results } = current; current.busy = true;

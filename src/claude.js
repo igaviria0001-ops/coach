@@ -16,7 +16,7 @@ const EX_GUIDE = {
   minuto: G('intermedio', 'un minuto sobre un tema al azar sin preparación; lo normal es alguna duda, el reto es no llenarla con muletillas', 'dónde y por qué me salieron muletillas (en qué tipo de frase), y si el contenido se sostuvo un minuto', 'Las frases donde metí muletillas, reescritas con la pausa en su lugar'),
   cambia: G('intermedio', 'repetir mis frases cambiando cada muletilla por un silencio', 'si quedó alguna muletilla y si las pausas quedaron en lugares naturales', 'Las frases limpias, marcando con / dónde va la pausa'),
   repite: G('básico', 'repetir mi frase más floja mejor que antes', 'si la frase quedó firme, sin muletillas y cerrando con tono bajo', 'La frase mejorada en dos versiones posibles'),
-  palabras: G('exigente', 'improvisar un minuto sobre un tema y meter con sentido una palabra que aparece cada 10 segundos, sin tiempo para pensar; es pensamiento rápido, como el freestyle con palabras, así que algo de duda es normal', 'si metí cada palabra con sentido o a la fuerza, qué tan rápido la integré, si me mantuve en el tema mientras las metía y si el discurso siguió teniendo hilo', IMPRO_OUT),
+  palabras: G('exigente', 'improvisar un minuto sobre un tema que aparece al empezar (con 3 segundos para pensar) y, mientras hablo de ese tema, encajar en él con sentido una palabra nueva que aparece cada 10 segundos, sin tiempo para pensar; las palabras no tienen nada que ver con el tema, así que la dificultad doble es mantener el hilo del tema y a la vez integrar cada palabra; es pensamiento rápido, como el freestyle con palabras, así que algo de duda es normal', 'si metí cada palabra con sentido o a la fuerza, qué tan rápido la integré, si me mantuve en el tema mientras las metía y si el discurso siguió teniendo hilo', IMPRO_OUT),
   historia3: G('exigente', 'inventar al momento una historia con inicio, problema y final usando tres palabras al azar', 'si la historia tiene inicio, problema y final, si las tres palabras están bien integradas y si se entiende y engancha', IMPRO_OUT),
   coherencia: G('intermedio', 'hablar de un tema metiendo tres palabras al azar con sentido, sin salirme del tema', 'si las palabras se conectaron con el tema o quedaron sueltas, y si se mantuvo el hilo', IMPRO_OUT),
   prep: G('intermedio', 'improvisar un minuto en cuatro partes: idea, razón, ejemplo y cierre', 'si se notan las cuatro partes, si la razón sostiene la idea y si el ejemplo es concreto', IMPRO_OUT),
@@ -64,13 +64,23 @@ export function correctionPrompt(a, D, ctx = {}, R = null, hist = [], X = null) 
   const g = X && X.kind ? EX_GUIDE[X.kind] : null; const read = X && READ_EX.has(X.kind);
   const P = X && X.prompt; const topics = (P && P.topics) || [];
   const wl = P && (P.words || []).length ? P.words.map((w) => `«${w.w}» ${w.at != null ? `(apareció en ${mm(w.at)}; ` : '('}${w.i >= 0 ? `la dije en ${mm(w.t)})` : 'no la encontré en la transcripción)'}`).join(', ') : '';
+  // Lo que la app mostró en cada parte del ejercicio, tal cual
+  const TK = (P && P.takes) || []; const E = (P && P.extra) || {};
+  const takesTxt = TK.length ? `Lo que la app me mostró${TK.some((t) => t.said) ? ' y me dijo en voz alta' : ''}${TK.length > 1 ? `, en ${TK.length} partes` : ''}:\n${TK.map((t, k) => `${TK.length > 1 ? `Parte ${k + 1}` : 'Consigna'} «${t.title}»${t.seconds ? ` (${t.seconds} s)` : ''}: ${t.said && !t.text.includes(t.said) ? `«${t.said}» ` : ''}"${cut(t.text, read ? 90 : 45)}"${t.prep ? ` — partes en pantalla: ${t.prep.map((x) => `${x.k} desde ${mm(x.at)}`).join(', ')}` : ''}${t.intent ? ` — intención: ${t.intent}` : ''}`).join('\n')}\n` : '';
+  const extraTxt = [E.banned ? `Palabras prohibidas: ${E.banned.join(', ')}.` : '', E.sit ? `Situación: "${E.sit.s}"; primero ${E.sit.a}, después ${E.sit.b}.` : '', E.target ? `Velocidad guía: ${E.target} sílabas por segundo.` : '', TK.length > 1 && !read ? 'La transcripción y las medidas son de la última parte.' : ''].filter(Boolean).join(' ');
+  // El tiempo del ejercicio, para que todo lo que proponga Claude tenga la extensión real
+  const reqS = TK.reduce((x, t) => x + (t.seconds || 0), 0); const nW = (a.words || []).length; const wpmR = a.rate.wpm || Math.round(nW / Math.max(1, a.talkDur) * 60) || 0;
+  const ats = ((P && P.words) || []).map((w) => w.at).filter((x) => x != null); const gap = ats.length > 1 ? Math.round((ats[ats.length - 1] - ats[0]) / (ats.length - 1)) : null;
+  const timeTxt = `Tiempo: ${reqS ? `el ejercicio pide ${TK.length > 1 ? `${TK.map((t) => `${t.seconds || 'libre'} s`).join(' + ')} (${reqS} s en total)` : `${reqS} s`}` : 'sin límite de tiempo'}${gap ? `, con una palabra nueva cada ${gap} s (la primera a los ${mm(ats[0])})` : ''}; mi toma${TK.length > 1 ? ' (la última parte)' : ''} duró ${Math.round(a.talkDur)} s y dije ${nW} palabras (${wpmR} por minuto).`;
+  const modelWords = read ? 0 : Math.round((reqS || a.talkDur) * Math.max(140, Math.min(170, wpmR || 150)) / 60);
   const exBlock = X && X.kind && X.kind !== 'libre' ? `
 Ejercicio: «${X.name}» (entrena ${String(X.trains || '').toLowerCase()}). ${X.desc || ''}
 Dificultad y qué es razonable esperar: ${g ? `${g.lvl}; ${g.expect}` : 'evalúalo según lo que pide el ejercicio'}. Júzgame con esa vara, no como un discurso preparado.
-${topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : ''}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}`.replace(/\n+$/, '') : '';
+${timeTxt}
+${takesTxt || (topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : '')}${extraTxt}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}`.replace(/\n+$/, '') : '';
   const judge = read ? 'Es un ejercicio de lectura: el texto no es mío, así que no juzgues las ideas. Evalúa solo cómo lo dije: ritmo, pausas, énfasis, tono y articulación.' : g ? `Evalúa sobre todo: ${g.judge}.` : 'Evalúa si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje.';
   const out1 = read ? READ_OUT : g ? g.out : 'Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas';
-  return `Eres mi coach de oratoria. Responde en español, en máximo 380 palabras, sin saludo ni introducción.
+  return `Eres mi coach de oratoria. Responde en español, en máximo ${300 + modelWords} palabras, sin saludo ni introducción.
 Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.${exBlock}
 Mi app ya midió (0 a 100): ${dims || 'sin datos'}. General ${D ? D.general : '?'}.
 Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}.
@@ -78,8 +88,8 @@ Fortalezas que midió mi app: ${goods.join('; ') || 'ninguna clara'}.${histTxt}
 Transcripción automática (puede tener errores; [ ] = muletilla, / = pausa larga): "${text}"
 No repitas lo que mi app ya dijo. Compleméntalo. ${judge} Cita mis palabras.
 Responde con estas cuatro partes y estos títulos:
-1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}, según lo que se evalúa arriba. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo.
-2) ${out1}.
+1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}, según lo que se evalúa arriba. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo. Si hubo un momento de verdad sobresaliente, de los que hacen decir «qué bien lo resolviste», señálalo con la frase exacta y por qué; si no lo hubo, no lo inventes. Sé sincero: esto es para mejorar, no para animarme.
+2) ${out1}.${modelWords ? ` Escríbelo a escala real: tiene que llenar el tiempo que pide el ejercicio, unas ${modelWords} palabras${gap ? `, metiendo cada palabra más o menos cuando aparece` : ''}${TK.length > 1 ? ', repartidas en sus partes' : ''}; nada de un ejemplo corto que no alcanzaría para ese tiempo. Los trucos tienen que servir en ese tiempo y con esas reglas, no consejos genéricos.` : ''}
 3) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
 4) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
 }
