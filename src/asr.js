@@ -8,6 +8,7 @@
 import { segWords } from './segwords.js';
 import { preload, asrChunk, encChunk, decChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
+import { fingerprint, ckGet, ckPut, ckClear } from './ckpt.js';
 import { NATIVE, nativeTranscribe, nativeDownload, nativeStatus, nativeReadyCached } from './native.js';
 export { NATIVE };
 export const ENGINES = {
@@ -36,6 +37,8 @@ if (typeof document !== 'undefined') document.addEventListener('visibilitychange
 export function checkCrash() {
   let b = null; try { b = JSON.parse(localStorage.getItem('asr-busy') || 'null'); localStorage.removeItem('asr-busy'); } catch (e) { return null; }
   if (!b || b.hidden || Date.now() - b.t > 36e5) return null;
+  // si guardó avance durante esa vez, al reintentar sigue desde ahí: no hace falta pasar al liviano
+  if (+(localStorage.getItem('ck-last') || 0) > b.t) return 'crash';
   const n = (+localStorage.getItem('mem-crash') || 0) + 1; localStorage.setItem('mem-crash', String(n));
   if (n >= 2 && b.wh === 'small' && isPhone()) { localStorage.setItem('wh-size', 'base'); localStorage.setItem('mem-fallback', '1'); applyMlCfg(); return 'fallback'; }
   return 'crash';
@@ -161,11 +164,16 @@ async function whisperSplit(pcm16k, onProgress, onStatus) {
   const tickFor = (est, len, at) => { const t0 = performance.now(); const expect = est * (0.55 + 0.45 * Math.min(1, len / 25)); return setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); at(Math.min(0.97, f)); }, 150); };
   let ee = +localStorage.getItem('wh-ms-e') || 16000, ed = +localStorage.getItem('wh-ms-d') || 11000;
   const E = Math.min(0.75, Math.max(0.3, ee / (ee + ed))); // parte de la barra para el oído, según lo que tardó la vez anterior
-  const encs = [];
+  const encs = []; const fp = `s|${whSize()}|${tsMode()}|${fingerprint(pcm16k)}|`; const done = [];
+  let resumed = 0;
   for (let c = 0; c < n; c++) {
+    // avance guardado de una vez anterior que no alcanzó a terminar
+    const dw = await ckGet(fp + 'd' + c); if (dw) { done[c] = dw.v; encs.push(null); resumed++; onProgress && onProgress(E * (c + 1) / n); continue; }
+    const ew = await ckGet(fp + 'e' + c); if (ew) { encs.push(ew.v); resumed++; onProgress && onProgress(E * (c + 1) / n); continue; }
+    if (resumed && onStatus) { onStatus('Sigo desde donde había quedado…'); resumed = 0; }
     const len = (cuts[c + 1] - cuts[c]) / 16000; const t0 = performance.now();
     const tk = tickFor(ee, len, (f) => onProgress && onProgress(E * (c + f) / n));
-    try { encs.push(await encChunk(pcm16k.subarray(cuts[c], cuts[c + 1]))); } finally { clearInterval(tk); }
+    try { const en = await encChunk(pcm16k.subarray(cuts[c], cuts[c + 1])); encs.push(en); await ckPut(fp + 'e' + c, { data: en.data.slice(), dims: en.dims }); } finally { clearInterval(tk); }
     // medido: la 1ª pasada del codificador no pide memoria extra, pero la 2ª en el mismo trabajador pide ~1.400 MB.
     // Por eso cada trozo usa un trabajador nuevo (recargar el codificador tarda unos segundos y la memoria queda en ~200 MB).
     if (c < n - 1) release();
@@ -175,22 +183,26 @@ async function whisperSplit(pcm16k, onProgress, onStatus) {
   release(); // se libera el codificador antes de cargar el decodificador
   let words = [];
   for (let c = 0; c < n; c++) {
+    if (done[c]) { words.push(...done[c]); onProgress && onProgress(E + (1 - E) * (c + 1) / n); continue; }
     const len = (cuts[c + 1] - cuts[c]) / 16000; const off = cuts[c] / 16000; const t0 = performance.now();
     const tk = tickFor(ed, len, (f) => onProgress && onProgress(E + (1 - E) * (c + f) / n));
     let r; try { r = await decChunk(pcm16k.subarray(cuts[c], cuts[c + 1]), encs[c]); } finally { clearInterval(tk); }
-    encs[c] = null; words.push(...segWords(r.chunks || [], pcm16k.subarray(cuts[c], cuts[c + 1]), off));
+    encs[c] = null; const cw = segWords(r.chunks || [], pcm16k.subarray(cuts[c], cuts[c + 1]), off); words.push(...cw);
+    await ckPut(fp + 'd' + c, cw);
     if (c > 0 || n === 1) ed = Math.round(ed * 0.4 + (performance.now() - t0) * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
     onProgress && onProgress(E + (1 - E) * (c + 1) / n);
   }
   try { localStorage.setItem('wh-ms-e', String(ee)); localStorage.setItem('wh-ms-d', String(ed)); } catch (e) { void e; }
-  release();
+  release(); await ckClear(fp);
   return dropLoops(words);
 }
 async function whisperWorker(pcm16k, onProgress) {
   const cuts = silenceCuts(pcm16k, 18, 27); const n = cuts.length - 1; let words = [];
   let est = +localStorage.getItem('wh-ms') || (isPhone() ? 14000 : 7000);
+  const fp = `w|${whSize()}|${tsMode()}|${fingerprint(pcm16k)}|`;
   for (let c = 0; c < n; c++) {
-    const off = cuts[c] / 16000; const t0 = performance.now(); const len = (cuts[c + 1] - cuts[c]) / 16000;
+    const dw = await ckGet(fp + c); if (dw) { words.push(...dw.v); onProgress && onProgress((c + 1) / n); continue; }
+    const off = cuts[c] / 16000; const w0 = words.length; const t0 = performance.now(); const len = (cuts[c + 1] - cuts[c]) / 16000;
     const expect = est * (0.55 + 0.45 * Math.min(1, len / 25));
     const tick = setInterval(() => { const f = 1 - Math.exp(-(performance.now() - t0) / expect * 1.6); onProgress && onProgress((c + Math.min(0.97, f)) / n); }, 150);
     let r; try { r = await asrChunk(pcm16k.subarray(cuts[c], cuts[c + 1])); } finally { clearInterval(tick); }
@@ -198,8 +210,10 @@ async function whisperWorker(pcm16k, onProgress) {
     else for (const ch of r.chunks || []) { const t = (ch.text || '').trim(); if (!t) continue; const a = ch.timestamp[0] ?? 0, b = ch.timestamp[1] ?? a + 0.3; words.push({ w: t, start: a + off, end: Math.max(a + 0.05, b) + off }); }
     const took = performance.now() - t0; est = Math.round(est * 0.4 + took * 0.6 / (0.55 + 0.45 * Math.min(1, len / 25)));
     try { localStorage.setItem('wh-ms', String(est)); } catch (e) { void e; }
+    await ckPut(fp + c, words.slice(w0));
     onProgress && onProgress((c + 1) / n);
   }
+  await ckClear(fp);
   return dropLoops(words);
 }
 async function whisperRecognize(asr, pcm16k, onProgress) {

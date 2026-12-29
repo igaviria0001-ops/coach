@@ -47,7 +47,7 @@ const installBtn = (cls = '') => (standalone() || NATIVE ? '' : `<button class="
 async function doInstall() {
   if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if (r && r.outcome === 'accepted') installEvt = null; return; }
   const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const msg = ios ? 'En Safari, toca el botón Compartir (el cuadrado con la flecha hacia arriba) y luego "Agregar a inicio". Si estás en otro navegador, abre esta página en Safari.' : 'Abre el menú del navegador (los tres puntos ⋮) y elige "Instalar app" o "Agregar a la pantalla de inicio". Si no aparece, recarga la página y vuelve a tocar Instalar.';
+  const msg = ios ? 'En Safari, toca el botón Compartir (el cuadrado con la flecha hacia arriba) y luego "Agregar a inicio". Si estás en otro navegador, abre esta página en Safari. Usa siempre el ícono de la pantalla de inicio: así el iPhone guarda los modelos de forma permanente y no los borra si pasas días sin abrir la app.' : 'Abre el menú del navegador (los tres puntos ⋮) y elige "Instalar app" o "Agregar a la pantalla de inicio". Si no aparece, recarga la página y vuelve a tocar Instalar.';
   await confirmView('Instalar el Coach', msg, 'Entendido', 'Cerrar');
 }
 let current = null; // flujo de ejercicio en curso
@@ -650,4 +650,4 @@ document.addEventListener('input', (ev) => { if (ev.target.id === 'goal') $('#go
 
 if ('serviceWorker' in navigator && !NATIVE) navigator.serviceWorker.register('sw.js').catch(() => {});
 // Al abrir: si quedó una toma sin analizar (por ejemplo, porque el navegador se cerró), se muestra en el inicio
-(async () => { checkCrash(); await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();
+(async () => { checkCrash(); if (standalone()) { try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { void e; } } await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();

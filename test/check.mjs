@@ -151,3 +151,11 @@ console.log('ok: palabras dentro de frases');
   assert.ok(/pide 60 s/.test(out) && /cada 10 s/.test(out), 'falta el tiempo');
   console.log('ok: mensaje para Claude con tema, palabras y tiempo');
 }
+{
+  const { fingerprint, ckGet, ckPut } = await import('../src/ckpt.js');
+  const p1 = new Float32Array(16000 * 30).map((_, i) => Math.sin(i / 7) * 0.3), p2 = p1.slice(); p2[160000] += 0.2;
+  assert.equal(fingerprint(p1), fingerprint(p1.slice()), 'la huella debe repetirse');
+  assert.notEqual(fingerprint(p1), fingerprint(p1.subarray(0, p1.length - 1)), 'otro largo, otra huella');
+  await ckPut('x', [1]); assert.equal(await ckGet('x'), undefined, 'sin almacenamiento no debe fallar');
+  void p2; console.log('ok: avance guardado por trozos (huella)');
+}
