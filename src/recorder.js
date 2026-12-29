@@ -41,6 +41,12 @@ export class Recorder {
     if (this.ctx.state === 'suspended') await this.ctx.resume();
   }
   pcm() { const out = new Float32Array(this.len); let o = 0; for (const c of this.chunks) { out.set(c, o); o += c.length; } return out; }
+  // muestras [a, b) sin copiar toda la grabación (para escuchar por partes mientras grabas)
+  range(a, b) {
+    b = Math.min(b, this.len); const out = new Float32Array(Math.max(0, b - a)); let pos = 0, o = 0;
+    for (const c of this.chunks) { const e = pos + c.length; if (e > a && pos < b) { const s0 = Math.max(a, pos) - pos, s1 = Math.min(b, e) - pos; out.set(c.subarray(s0, s1), o); o += s1 - s0; } pos = e; if (pos >= b) break; }
+    return out;
+  }
   elapsed() { return this.len / 16000; }
   // cada ~64 ms: nivel, tono, ritmo (picos de energía de las sílabas en los últimos 6 s) y "eh" (timbre quieto)
   liveStep() {

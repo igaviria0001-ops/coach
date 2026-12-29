@@ -9,7 +9,7 @@ import { segWords } from './segwords.js';
 import { preload, asrChunk, encChunk, decChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
 import { fingerprint, ckGet, ckPut, ckClear } from './ckpt.js';
-import { NATIVE, nativeTranscribe, nativeDownload, nativeStatus, nativeReadyCached } from './native.js';
+import { NATIVE, nativeTranscribe, nativeDownload, nativeStatus, nativeReadyCached, nativeWarm } from './native.js';
 export { NATIVE };
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
@@ -237,18 +237,53 @@ export function forAsr(pcm) {
   return out;
 }
 
+// App de Android: escuchar por partes MIENTRAS grabas. Cada ~25 s se corta en el silencio más hondo y el teléfono
+// pasa ese trozo a texto; al terminar solo queda el último trozo, así el análisis de una toma larga sale casi de una.
+const lives = new Map();
+export function liveStart(rec) {
+  if (!NATIVE || !nativeReadyCached()) return null;
+  const L = { upTo: 0, words: [], busy: null, stopped: false, failed: false };
+  L.timer = setInterval(() => liveStep(L, rec), 2000);
+  return L;
+}
+function liveStep(L, rec) {
+  if (L.busy || L.stopped || L.failed || rec.len - L.upTo < 30 * 16000) return;
+  const seg = rec.range(L.upTo, L.upTo + 28 * 16000);
+  // el punto más silencioso (ventanas de 100 ms) entre los 18 y los 28 s del trozo
+  const W = 1600; let cut = seg.length, bv = Infinity;
+  for (let s = 18 * 16000; s + W <= seg.length; s += 800) { let e = 0; for (let i = s; i < s + W; i += 4) e += seg[i] * seg[i]; if (e < bv) { bv = e; cut = s + W / 2; } }
+  const piece = seg.subarray(0, cut); const off = L.upTo / 16000;
+  L.busy = nativeTranscribe(forAsr(piece), null, 3)
+    .then((ws) => { if (L.failed) return; for (const w of ws) L.words.push({ ...w, start: w.start + off, end: w.end + off }); L.upTo += cut; })
+    .catch(() => { L.failed = true; })
+    .finally(() => { L.busy = null; });
+}
+// Al terminar la grabación: deja lo escuchado listo para el análisis de esa misma grabación
+export function liveStop(L, pcm) {
+  if (!L) return; clearInterval(L.timer); L.stopped = true;
+  if (!L.failed && (L.upTo || L.busy)) { lives.set(fingerprint(pcm), L); if (lives.size > 6) lives.delete(lives.keys().next().value); }
+}
+export const liveDrop = (L) => { if (L) { clearInterval(L.timer); L.stopped = true; L.failed = true; } };
+
 // Pasa a texto con el motor elegido. Devuelve {words, engine, punct, ms}.
 export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) {
   const t0 = performance.now();
   if (engine === 'none') return { words: [], engine, punct: false, ms: 0 };
-  pcm16k = forAsr(pcm16k);
   if (engine === 'whisper' && NATIVE) {
-    // App de Android: Whisper dentro del teléfono
+    // App de Android: Whisper dentro del teléfono. Si se fue escuchando mientras grababas, solo falta el último trozo.
     if (!nativeReadyCached()) { const st = await nativeStatus(); if (!st.modelReady) { onStatus && onStatus('Descargando el motor (solo esta vez)…'); await nativeDownload((pct) => onStatus && onStatus(`Descargando el motor (solo esta vez): ${pct} %`)); } }
-    onStatus && onStatus('Escuchando lo que dijiste…');
-    const words = dropLoops(await nativeTranscribe(pcm16k, onProgress));
-    return { words, engine, punct: true, ms: performance.now() - t0 };
+    const key = fingerprint(pcm16k); const L = lives.get(key); lives.delete(key);
+    let pre = [], from = 0;
+    if (L && !L.failed) {
+      if (L.busy) { onStatus && onStatus('Terminando lo que ya iba escuchando…'); await L.busy; }
+      if (!L.failed) { pre = L.words; from = L.upTo; }
+    }
+    onStatus && onStatus(from ? 'Escuchando el final…' : 'Escuchando lo que dijiste…');
+    const tail = pcm16k.subarray(from); const off = from / 16000; let tw = [];
+    if (tail.length > 8000) tw = (await nativeTranscribe(forAsr(tail), onProgress)).map((w) => ({ ...w, start: w.start + off, end: w.end + off }));
+    return { words: dropLoops([...pre, ...tw]), engine, punct: true, ms: performance.now() - t0 };
   }
+  pcm16k = forAsr(pcm16k);
   if (engine === 'whisper' && workerOk()) {
     try {
       onStatus && onStatus(whisperCached() ? 'Preparando el motor…' : 'Preparando el motor equilibrado…');
@@ -290,7 +325,7 @@ export function voskDoubt(words) {
 }
 
 // Mientras la persona graba, el motor ya se va cargando: al terminar, el análisis arranca de una.
-export function warmup(engine) { if (NATIVE) return; if (engine === 'whisper' && whisperCached() && workerOk()) preload(splitMode() ? 'whenc' : 'whisper').catch(() => {}); }
+export function warmup(engine) { if (NATIVE) { if (engine === 'whisper') nativeWarm(); return; } if (engine === 'whisper' && whisperCached() && workerOk()) preload(splitMode() ? 'whenc' : 'whisper').catch(() => {}); }
 
 // Bajar un motor por adelantado (desde "Preparar la app"). En el celular se libera la memoria al terminar.
 export async function prepareEngine(engine, onStatus) {

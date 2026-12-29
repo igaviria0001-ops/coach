@@ -35,6 +35,7 @@ public class WhisperPlugin extends Plugin {
         r.put("modelReady", ready());
         r.put("modelBytes", model().exists() ? model().length() : 0);
         r.put("cores", Runtime.getRuntime().availableProcessors());
+        try { r.put("fast", WhisperNative.FAST); r.put("cpu", WhisperNative.sysinfo()); } catch (Throwable e) { r.put("cpu", "no cargó: " + e.getMessage()); }
         call.resolve(r);
     }
 
@@ -77,9 +78,18 @@ public class WhisperPlugin extends Plugin {
         throw new Exception("demasiadas redirecciones");
     }
 
+    // Carga el modelo en segundo plano al abrir la app, para que el primer análisis empiece de una
+    @PluginMethod
+    public void warm(PluginCall call) {
+        exec.submit(() -> {
+            try { if (ready() && ctx == 0) ctx = WhisperNative.init(model().getAbsolutePath()); } catch (Throwable e) { /* se intenta al transcribir */ }
+            call.resolve();
+        });
+    }
+
     @PluginMethod
     public void transcribe(PluginCall call) {
-        String b64 = call.getString("pcm"); String lang = call.getString("lang", "es");
+        String b64 = call.getString("pcm"); String lang = call.getString("lang", "es"); final int want = call.getInt("threads", 0);
         if (b64 == null) { call.reject("falta el audio"); return; }
         exec.submit(() -> {
             try {
@@ -91,7 +101,7 @@ public class WhisperPlugin extends Plugin {
                 float[] pcm = new float[raw.length / 2];
                 for (int i = 0; i < pcm.length; i++) pcm[i] = bb.getShort() / 32768f;
                 int cores = Runtime.getRuntime().availableProcessors();
-                int threads = Math.max(2, Math.min(4, cores));
+                int threads = want > 0 ? Math.min(want, cores) : Math.max(2, Math.min(4, cores));
                 final long[] last = { 0 };
                 byte[] out = WhisperNative.transcribe(ctx, pcm, threads, lang, (pct) -> {
                     long now = System.currentTimeMillis();

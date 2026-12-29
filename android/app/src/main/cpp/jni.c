@@ -33,3 +33,6 @@ JNIEXPORT jbyteArray JNICALL Java_app_coach_oratoria_WhisperNative_transcribe(JN
     free(out);
     return arr;
 }
+JNIEXPORT jstring JNICALL Java_app_coach_oratoria_WhisperNative_sysinfo(JNIEnv * env, jclass cls) {
+    (void) cls; return (*env)->NewStringUTF(env, whisper_print_system_info());
+}

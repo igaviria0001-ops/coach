@@ -2,6 +2,7 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
+import { liveStart, liveStop, liveDrop } from './asr.js';
 import { NATIVE, transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize, checkCrash } from './asr.js';
 import * as ML from './ml.js';
 import { deviceInfo, trailStart, trailStep, trailEnd, lastTrail, totalMem } from './diag.js';
@@ -242,7 +243,7 @@ async function beginTake() {
     onTick(d.t);
   } });
   try { await rec.start(); } catch (err) { hint.textContent = 'Toca para grabar'; toast(err && err.name === 'NotAllowedError' ? 'Necesito permiso para usar el micrófono.' : 'No pude abrir el micrófono.'); return; }
-  current.rec = rec; current.busy = true; $('#meters').hidden = false; btn.classList.add('on'); hint.textContent = 'Toca para terminar';
+  current.rec = rec; current.live = (eng0 => (eng0 === 'whisper' && !t.noAsr ? liveStart(rec) : null))(engineNow()); current.busy = true; $('#meters').hidden = false; btn.classList.add('on'); hint.textContent = 'Toca para terminar';
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { current.wake = l; }).catch(() => {});
 }
 function onTick(tt) {
@@ -257,8 +258,10 @@ async function stopTake() {
   const rec = current.rec; if (!rec || current.stopping) return; current.stopping = true;
   const t = current.built.takes[current.i];
   const pcm = await rec.stop(); current.rec = null; current.stopping = false; current.busy = false; current.kk = -1;
+  const live = current.live; current.live = null;
   if (current.wake) { current.wake.release().catch(() => {}); current.wake = null; }
-  if (pcm.length / 16000 < (t.minSec || 1)) { toast('La toma quedó muy corta. Intenta otra vez.'); return takeView(); }
+  if (pcm.length / 16000 < (t.minSec || 1)) { liveDrop(live); toast('La toma quedó muy corta. Intenta otra vez.'); return takeView(); }
+  liveStop(live, pcm);
   current.results[current.i] = { pcm, take: t };
   // se guarda apenas termina, por si el navegador se cierra después
   try { await store.savePending({ id: current.id, run: current.run, opts: current.opts, built: current.built }, current.results.map((r) => wavBlob(r.pcm))); } catch (err) { console.warn('No pude guardar la toma', err); toast('Ojo: no pude guardar la grabación en el equipo.', 4000); }
@@ -621,7 +624,7 @@ document.addEventListener('click', async (ev) => {
   if (a === 'dropPending') { if (await confirmView('¿Descartar la toma?', 'Se borra la grabación que no alcanzó a analizarse.', 'Descartar', 'Cancelar')) { await store.clearPending(); home(); } return; }
   if (a === 'surprise') { const recent = new Set(sessions.slice(-8).map((s) => s.kind)); const pool = Object.keys(EXERCISES).filter((k) => k !== 'libre' && !recent.has(k) && !EXERCISES[k].needsLast); startExercise(pool[Math.floor(Math.random() * pool.length)] || 'minuto'); return; }
   if (a === 'rec') { beginTake(); return; }
-  if (a === 'cancel') { if (current && current.rec) await current.rec.stop(); const m = store.pendingMeta(); if (current && current.run && m && m.run === current.run) store.clearPending(); current = null; return; }
+  if (a === 'cancel') { if (current && current.rec) { liveDrop(current.live); await current.rec.stop(); } const m = store.pendingMeta(); if (current && current.run && m && m.run === current.run) store.clearPending(); current = null; return; }
   if (a === 'file') { $('#file').click(); return; }
   if (a === 'say' && current && current.s) { const u = new SpeechSynthesisUtterance(current.s.analysis.clean); u.lang = 'es'; const v = speechSynthesis.getVoices().find((x) => /^es/i.test(x.lang)); if (v) u.voice = v; speechSynthesis.cancel(); speechSynthesis.speak(u); return; }
   if (a === 'copyclean' && current && current.s) { try { await navigator.clipboard.writeText(current.s.analysis.clean); toast('Copiado'); } catch { toast('No pude copiar'); } return; }
