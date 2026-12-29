@@ -4,14 +4,28 @@ on:
     branches: [main]
     paths: ['src/**', 'android/**', 'public/**', 'build.mjs', 'package.json', 'package-lock.json', 'capacitor.config.json', '.github/workflows/android.yml']
   workflow_dispatch:
+  schedule:
+    - cron: '17 9 */3 * *'
 permissions:
   contents: write
 concurrency:
   group: android
   cancel-in-progress: true
 jobs:
+  # GitHub borra lo guardado en su caché si pasa una semana sin usarse: cada 3 días se usa la firma para que no se pierda
+  firma:
+    name: Mantener la firma
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: firma
+          key: coach-firma-v1
+          fail-on-cache-miss: true
   whisper:
     name: Prueba de Whisper nativo
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +44,7 @@ jobs:
           node -e "const j=require('./out.json'); const w=j.words; if(w.length<15) throw new Error('pocas palabras: '+w.length); if(!w.every((x,i)=>x.e>=x.s && (!i||x.s>=w[i-1].s-0.3))) throw new Error('tiempos raros'); if(!/country/i.test(w.map(x=>x.w).join(' '))) throw new Error('texto raro'); console.log('ok', w.length, 'palabras; primera', JSON.stringify(w[0]), 'última', JSON.stringify(w[w.length-1]))"
   apk:
     name: Compilar el APK
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
