@@ -1,0 +1,13 @@
+# Prueba de escritorio: el mismo código que usa la app de Android, para revisar palabras y tiempos con un audio real
+cmake_minimum_required(VERSION 3.22)
+project(coachwhisper_test C CXX)
+include(FetchContent)
+FetchContent_Declare(whisper URL https://github.com/ggml-org/whisper.cpp/archive/c331e9ca30b539cb5104150cabd654b6d6cd011c.tar.gz)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(whisper)
+add_executable(cwtest main.c ../core.c)
+target_include_directories(cwtest PRIVATE ..)
+target_link_libraries(cwtest whisper)

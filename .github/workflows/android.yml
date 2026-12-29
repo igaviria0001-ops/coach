@@ -1,0 +1,96 @@
+name: App de Android
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'android/**', 'public/**', 'build.mjs', 'package.json', 'package-lock.json', 'capacitor.config.json', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: android
+  cancel-in-progress: true
+jobs:
+  whisper:
+    name: Prueba de Whisper nativo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar la prueba
+        run: |
+          cmake -S android/app/src/main/cpp/test -B build-test -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF
+          cmake --build build-test -j4
+      - name: Bajar el modelo y un audio de ejemplo
+        run: |
+          curl -fsSL -o model.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin
+          curl -fsSL -o jfk.wav https://github.com/ggml-org/whisper.cpp/raw/c331e9ca30b539cb5104150cabd654b6d6cd011c/samples/jfk.wav
+      - name: Transcribir y revisar
+        run: |
+          ./build-test/cwtest model.bin jfk.wav en > out.json 2> log.txt || (tail -20 log.txt; exit 1)
+          head -c 1500 out.json; echo
+          node -e "const j=require('./out.json'); const w=j.words; if(w.length<15) throw new Error('pocas palabras: '+w.length); if(!w.every((x,i)=>x.e>=x.s && (!i||x.s>=w[i-1].s-0.3))) throw new Error('tiempos raros'); if(!/country/i.test(w.map(x=>x.w).join(' '))) throw new Error('texto raro'); console.log('ok', w.length, 'palabras; primera', JSON.stringify(w[0]), 'última', JSON.stringify(w[w.length-1]))"
+  apk:
+    name: Compilar el APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node test/check.mjs
+      - run: node build.mjs --native
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npx cap sync android
+      # La firma de la app: de los secretos del repositorio si existen; si no, una firma propia que GitHub guarda
+      # en su caché privada (no queda en el código). Siempre la misma firma, para poder actualizar sin desinstalar.
+      - name: Recuperar la firma
+        id: kscache
+        uses: actions/cache/restore@v4
+        with:
+          path: firma
+          key: coach-firma-v1
+      - name: Preparar la firma
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p firma
+          if [ -n "$KS_B64" ]; then echo "$KS_B64" | base64 -d > firma/coach.jks; echo "$KS_PASS" > firma/pass
+          elif [ ! -f firma/coach.jks ]; then
+            openssl rand -hex 16 > firma/pass
+            keytool -genkeypair -keystore firma/coach.jks -alias coach -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$(cat firma/pass)" -keypass "$(cat firma/pass)" -dname "CN=Coach de oratoria"
+            echo "NEW_KEY=1" >> "$GITHUB_ENV"
+          fi
+          echo "::add-mask::$(cat firma/pass)"
+      - name: Guardar la firma nueva
+        if: env.NEW_KEY == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: firma
+          key: coach-firma-v1
+      - name: Compilar
+        working-directory: android
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.${{ github.run_number }}
+        run: |
+          export ANDROID_KEYSTORE_FILE="$GITHUB_WORKSPACE/firma/coach.jks" ANDROID_KEY_ALIAS=coach
+          export ANDROID_KEYSTORE_PASSWORD="$(cat $GITHUB_WORKSPACE/firma/pass)" ANDROID_KEY_PASSWORD="$(cat $GITHUB_WORKSPACE/firma/pass)"
+          chmod +x gradlew && ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Guardar el APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk coach-oratoria.apk && ls -la coach-oratoria.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coach-oratoria-apk
+          path: coach-oratoria.apk
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view android >/dev/null 2>&1 || gh release create android --title "App de Android" --notes "Coach de oratoria para Android. Descarga coach-oratoria.apk e instálalo." --latest=false
+          gh release upload android coach-oratoria.apk --clobber
