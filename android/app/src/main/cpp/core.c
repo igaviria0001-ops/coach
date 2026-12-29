@@ -21,18 +21,17 @@ static void put_json_str(buf_t * b, const char * s, int n) {
 }
 static void put_num(buf_t * b, double v) { char tmp[32]; snprintf(tmp, sizeof tmp, "%.2f", v); put(b, tmp, -1); }
 
-struct whisper_context * cw_init(const char * model_path) {
+struct whisper_context * cw_init_opts(const char * model_path, int flash, int dtw, int aheads) {
     struct whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
-    cp.dtw_token_timestamps = true;                // tiempos de cada palabra más precisos
-    cp.dtw_aheads_preset = WHISPER_AHEADS_SMALL;
+    cp.flash_attn = flash ? true : false;
+    cp.dtw_token_timestamps = dtw && !flash;
+    cp.dtw_aheads_preset = (enum whisper_alignment_heads_preset) aheads;
     struct whisper_context * ctx = whisper_init_from_file_with_params(model_path, cp);
-    if (!ctx) { // si el modelo no es "small", sin DTW
-        cp.dtw_token_timestamps = false;
-        ctx = whisper_init_from_file_with_params(model_path, cp);
-    }
+    if (!ctx && cp.dtw_token_timestamps) { cp.dtw_token_timestamps = false; ctx = whisper_init_from_file_with_params(model_path, cp); }
     return ctx;
 }
+struct whisper_context * cw_init(const char * model_path) { return cw_init_opts(model_path, 1, 0, WHISPER_AHEADS_SMALL); }
 
 typedef struct { cw_progress_fn cb; void * ud; } prog_t;
 static void on_progress(struct whisper_context * ctx, struct whisper_state * st, int pct, void * ud) {
@@ -40,7 +39,11 @@ static void on_progress(struct whisper_context * ctx, struct whisper_state * st,
 }
 
 char * cw_transcribe(struct whisper_context * ctx, const float * pcm, int n_samples, int n_threads, const char * lang, cw_progress_fn cb, void * ud, int * out_len) {
+    return cw_transcribe_opts(ctx, pcm, n_samples, n_threads, lang, 1, cb, ud, out_len);
+}
+char * cw_transcribe_opts(struct whisper_context * ctx, const float * pcm, int n_samples, int n_threads, const char * lang, int fallback, cw_progress_fn cb, void * ud, int * out_len) {
     struct whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    if (!fallback) wp.temperature_inc = 0.0f;
     wp.n_threads = n_threads > 0 ? n_threads : 4;
     wp.language = lang && *lang ? lang : "es";
     wp.translate = false;

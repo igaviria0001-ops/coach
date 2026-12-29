@@ -1,0 +1,44 @@
+name: Medir velocidad de Whisper nativo
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/bench.yml']
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng jq >/dev/null; lscpu | grep -iE "model name|^cpu\(s\)" | head -3
+      - name: Compilar (como el APK, y con i8mm)
+        run: |
+          for v in "a:armv8.2-a+fp16+dotprod" "b:armv8.6-a+fp16+dotprod+i8mm"; do n=${v%%:*}; arch=${v#*:}
+            cmake -S android/app/src/main/cpp/test -B build-$n -DCMAKE_BUILD_TYPE=Release -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=$arch -DGGML_LLAMAFILE=OFF >/dev/null
+            cmake --build build-$n -j4 --target bench >/dev/null
+          done
+      - name: Audio en español de 3 minutos (voz sintética) y modelos
+        run: |
+          node -e "const s=['Hoy quiero hablarles de la importancia de comunicarnos bien en el trabajo y en la casa.','Muchas veces creemos que hablar en público es un talento natural, pero en realidad es una habilidad que se entrena.','Primero, hay que preparar la idea principal y saber qué queremos que el público recuerde.','Segundo, conviene ordenar los argumentos de forma clara, con ejemplos concretos y cercanos.','Tercero, la voz, las pausas y el ritmo ayudan a que el mensaje llegue con fuerza.','Por ejemplo, cuando mi abuelo contaba historias, todos guardaban silencio y escuchaban con atención.','Finalmente, practicar con grabaciones permite descubrir muletillas y corregirlas poco a poco.']; let t=''; while(t.length<2600) t+=s.join(' ')+' '; require('fs').writeFileSync('es.txt',t)"
+          espeak-ng -v es-419 -s 160 -w raw.wav -f es.txt && sox raw.wav -r 16000 -c 1 -b 16 es.wav 2>/dev/null || ffmpeg -loglevel error -i raw.wav -ar 16000 -ac 1 es.wav
+          for m in small-q8_0 large-v3-turbo-q5_0 large-v3-turbo-q8_0 medium-q5_0; do curl -fsSL -o $m.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$m.bin; done
+          ls -la *.bin es.wav
+      - name: Medir
+        run: |
+          run() { echo "=== $1"; ./build-$2/bench $3.bin es.wav 4 $4 $5 $6 $7 > "out-$1.json" 2> "log-$1.txt"; grep RESULTADO "log-$1.txt"; jq -r '[.segments[].text] | join("") | .[0:500]' "out-$1.json"; echo; }
+          run actual-small        a small-q8_0 1 0 2 1
+          run small-sinreintento  a small-q8_0 1 0 2 0
+          run small-dtw           a small-q8_0 0 1 5 1
+          run small-i8mm          b small-q8_0 1 0 2 1
+          run turbo-q5-i8mm       b large-v3-turbo-q5_0 1 0 2 1
+          run turbo-q8-i8mm       b large-v3-turbo-q8_0 1 0 2 1
+          run turbo-q8            a large-v3-turbo-q8_0 1 0 2 1
+          run medium-q5-i8mm      b medium-q5_0 1 0 2 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medidas
+          path: |
+            out-*.json
+            log-*.txt
