@@ -5,6 +5,7 @@ import { freshTopic } from './topics.js';
 import { stem, SYN, CONNECTORS } from './lexicon.js';
 import { alignWords, tokens, syllables } from './align.js';
 import { norm } from './fillers.js';
+import { WORK } from './work.js';
 
 const clamp = (x) => Math.max(0, Math.min(100, Math.round(x)));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -418,6 +419,8 @@ export const EXERCISES = {
   },
 };
 
+// La sección de trabajo usa el mismo flujo de grabación e informe, pero no sale en la lista de Entrenar
+Object.assign(EXERCISES, WORK);
 export const dailyPlan = (weakKey) => {
   const map = { fluidez: 'minuto', pausas: 'pausas', ritmo: 'ritmo', tono: 'intenciones', volumen: 'proyeccion', estiradas: 'cambia' };
   return ['vocal', map[weakKey] || 'minuto', 'libre'];

@@ -61,13 +61,17 @@ export function correctionPrompt(a, D, ctx = {}, R = null, hist = [], X = null) 
   const extra = L ? `; palabras clave: ${L.keywords.slice(0, 4).map((k) => k.form).join(', ') || '—'}; registro ${L.register.label}; ${L.nConnTypes} tipos de conectores` : '';
   const histTxt = hist.length ? `\nSe repite en mis últimas tomas: ${hist.join('; ')}.` : '';
   // El ejercicio: qué era, qué se puede esperar, lo que me tocó y qué evaluar
-  const g = X && X.kind ? EX_GUIDE[X.kind] : null; const read = X && READ_EX.has(X.kind);
+  // Situación de trabajo: el contexto completo, lo que se espera profesionalmente y quién lo juzgaría
+  const WK = X && X.work ? X.work : null;
+  const g = WK ? G('situación laboral real', `${WK.sit || ''} Hablo con: ${WK.who || '—'}. Mi objetivo: ${WK.goal || '—'}`, `lo que se espera profesionalmente en esta situación: ${WK.crit || ''}`, `Cómo lo diría alguien muy bueno en esta situación: mi misma conversación reescrita con mis datos, lista para decirla en voz alta${(X.parts || []).length > 1 ? ', incluida mi respuesta a la reacción de la otra persona' : ''}`) : X && X.kind ? EX_GUIDE[X.kind] : null; const read = X && READ_EX.has(X.kind);
   const P = X && X.prompt; const topics = (P && P.topics) || [];
   const wl = P && (P.words || []).length ? P.words.map((w) => `«${w.w}» ${w.at != null ? `(apareció en ${mm(w.at)}; ` : '('}${w.i >= 0 ? `la dije en ${mm(w.t)})` : 'no la encontré en la transcripción)'}`).join(', ') : '';
   // Lo que la app mostró en cada parte del ejercicio, tal cual
   const TK = (P && P.takes) || []; const E = (P && P.extra) || {};
   const takesTxt = TK.length ? `Lo que la app me mostró${TK.some((t) => t.said) ? ' y me dijo en voz alta' : ''}${TK.length > 1 ? `, en ${TK.length} partes` : ''}:\n${TK.map((t, k) => `${TK.length > 1 ? `Parte ${k + 1}` : 'Consigna'} «${t.title}»${t.seconds ? ` (${t.seconds} s)` : ''}: ${t.said && !t.text.includes(t.said) ? `«${t.said}» ` : ''}"${cut(t.text, read ? 90 : 45)}"${t.prep ? ` — partes en pantalla: ${t.prep.map((x) => `${x.k} desde ${mm(x.at)}`).join(', ')}` : ''}${t.intent ? ` — intención: ${t.intent}` : ''}`).join('\n')}\n` : '';
-  const extraTxt = [E.banned ? `Palabras prohibidas: ${E.banned.join(', ')}.` : '', E.sit ? `Situación: "${E.sit.s}"; primero ${E.sit.a}, después ${E.sit.b}.` : '', E.target ? `Velocidad guía: ${E.target} sílabas por segundo.` : '', TK.length > 1 && !read ? 'La transcripción y las medidas son de la última parte.' : ''].filter(Boolean).join(' ');
+  const prof = WK && WK.profile && (WK.profile.role || WK.profile.field || WK.profile.level) ? `Mi trabajo: ${[WK.profile.role, WK.profile.field, ({ estudiante: 'estudiante o primer empleo', profesional: 'profesional', lider: 'líder de equipo o jefe', independiente: 'independiente' })[WK.profile.level]].filter(Boolean).join(', ')}.` : '';
+  const partsTxt = WK && (X.parts || []).length > 1 ? `\nLo que dije en cada parte (transcripción automática):\n${X.parts.map((p, k) => `Parte ${k + 1} «${p.title}»${p.said ? ` — la otra persona me dijo: «${p.said}»` : ''} (${p.dur} s): "${cut(p.text || '(sin texto)', k === X.parts.length - 1 ? 40 : 170)}"`).join('\n')}` : '';
+  const extraTxt = [E.banned ? `Palabras prohibidas: ${E.banned.join(', ')}.` : '', E.sit ? `Situación: "${E.sit.s}"; primero ${E.sit.a}, después ${E.sit.b}.` : '', E.target ? `Velocidad guía: ${E.target} sílabas por segundo.` : '', TK.length > 1 && !read ? (WK ? 'Las medidas de voz y la transcripción marcada de abajo son de la última parte; el texto de cada parte está arriba.' : 'La transcripción y las medidas son de la última parte.') : ''].filter(Boolean).join(' ');
   // El tiempo del ejercicio, para que todo lo que proponga Claude tenga la extensión real
   const SEC = TK.length ? TK.map((t) => t.seconds || 0) : (X && X.secs) || []; const reqS = SEC.reduce((x, y) => x + y, 0); const nW = (a.words || []).length; const wpmR = a.rate.wpm || Math.round(nW / Math.max(1, a.talkDur) * 60) || 0;
   const ats = ((P && P.words) || []).map((w) => w.at).filter((x) => x != null); const gap = ats.length > 1 ? Math.round((ats[ats.length - 1] - ats[0]) / (ats.length - 1)) : null;
@@ -77,10 +81,11 @@ export function correctionPrompt(a, D, ctx = {}, R = null, hist = [], X = null) 
 Ejercicio: «${X.name}» (entrena ${String(X.trains || '').toLowerCase()}). ${X.desc || ''}
 Dificultad y qué es razonable esperar: ${g ? `${g.lvl}; ${g.expect}` : 'evalúalo según lo que pide el ejercicio'}. Júzgame con esa vara, no como un discurso preparado.
 ${timeTxt}
-${takesTxt || (topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : '')}${extraTxt}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}`.replace(/\n+$/, '') : '';
+${takesTxt || (topics.length ? `${topics.length > 1 ? 'Lo que me tocó' : 'Tema que me tocó'}: ${topics.map((t, k) => (topics.length > 1 ? `${k + 1}) "${cut(t, 30)}"` : `"${cut(t, 30)}"`)).join(' ')}.\n` : '')}${extraTxt}${wl ? `Palabras que tenía que meter: ${wl}.\n` : ''}${prof ? prof + '\n' : ''}${X.ex ? `Nota del reto en mi app: ${X.ex.score}/100 (${(X.ex.lines || []).join(' ')})` : ''}${partsTxt}`.replace(/\n+$/, '') : '';
   const judge = read ? 'Es un ejercicio de lectura: el texto no es mío, así que no juzgues las ideas. Evalúa solo cómo lo dije: ritmo, pausas, énfasis, tono y articulación.' : g ? `Evalúa sobre todo: ${g.judge}.` : 'Evalúa si mis ideas convencen, si hay contradicciones o razones débiles, si el ejemplo sirve y qué le falta al mensaje.';
   const out1 = read ? READ_OUT : g ? g.out : 'Mi discurso reescrito para esa situación: mis mismas ideas, mejor orden, mejores conectores y palabras, sin muletillas';
-  return `Eres mi coach de oratoria. Responde en español, en máximo ${300 + modelWords} palabras, sin saludo ni introducción.
+  const coach = WK ? `Eres mi coach de comunicación en el trabajo. Evalúa como lo haría ${WK.judge || 'un profesional con experiencia'} en esta situación real` : 'Eres mi coach de oratoria';
+  return `${coach}. Responde en español, en máximo ${300 + modelWords} palabras, sin saludo ni introducción.
 Situación: ${sit}. Hablé ${Math.round(a.talkDur)} s a ${a.rate.wpm || '?'} palabras por minuto${extra}.${exBlock}
 Mi app ya midió (0 a 100): ${dims || 'sin datos'}. General ${D ? D.general : '?'}.
 Ya me corrigió: ${[...fixes, ...more].join('; ') || 'nada importante'}.
@@ -90,8 +95,8 @@ No repitas lo que mi app ya dijo. Compleméntalo. ${judge} Cita mis palabras.
 Responde con estas cuatro partes y estos títulos:
 1) Lo que hago bien y debo mantener: dos fortalezas generales de cómo hablo y dos propias de ${X && X.kind && X.kind !== 'libre' ? 'este ejercicio' : 'este tipo de discurso'}, según lo que se evalúa arriba. Cada una con la frase exacta o el momento que lo prueba y por qué funciona, para que sepa qué no cambiar. Solo si de verdad está en la toma; si no hay, dilo. Si hubo un momento de verdad sobresaliente, de los que hacen decir «qué bien lo resolviste», señálalo con la frase exacta y por qué; si no lo hubo, no lo inventes. Sé sincero: esto es para mejorar, no para animarme.
 2) ${out1}.${modelWords ? ` Escríbelo a escala real: tiene que llenar el tiempo que pide el ejercicio, unas ${modelWords} palabras${gap ? `, metiendo cada palabra más o menos cuando aparece` : ''}${TK.length > 1 ? ', repartidas en sus partes' : ''}; nada de un ejemplo corto que no alcanzaría para ese tiempo. Los trucos tienen que servir en ese tiempo y con esas reglas, no consejos genéricos.` : ''}
-3) Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.
-4) Tres ajustes concretos para mi próxima vez en este mismo ejercicio.`;
+3) ${WK ? `Lo que una app no puede juzgar: cómo se sentiría ${WK.who ? WK.who.split(',')[0].toLowerCase() : 'la otra persona'} al oírme, si lograría mi objetivo, qué riesgos hay para la relación o mi credibilidad, y el tono; con ejemplos de lo que dije.` : 'Lo que una app no puede juzgar de esta toma, con ejemplos de lo que dije.'}
+4) Tres ajustes concretos para mi próxima vez en ${WK ? 'una situación así en mi trabajo' : 'este mismo ejercicio'}.`;
 }
 
 // Un solo mensaje que trae muchas preguntas o temas: se pegan en la app y duran muchas sesiones.

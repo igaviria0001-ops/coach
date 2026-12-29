@@ -281,3 +281,9 @@ body.working::before{animation:none}
 .pw b{font-size:15px}.pw span{font-size:12px;color:var(--dim)}.pw.ok{border-color:rgba(34,211,238,.45);cursor:pointer}.pw.ok b{color:var(--c1)}.pw.no{border-color:rgba(251,113,133,.45)}.pw.no b{color:var(--bad);text-decoration:line-through}
 .dl{color:var(--dim);text-decoration:underline;text-underline-offset:2px}.dl:hover{color:var(--c1)}
 .retx .btn{margin-top:8px}
+/* Sección de trabajo: la situación antes de grabar */
+.brief p{margin:.35em 0;line-height:1.45}
+.brief b{color:var(--accent)}
+.stage .brief{font-size:15px;text-align:left;margin-bottom:10px}
+ol.steps{margin:.3em 0 .6em 1.2em;padding:0}
+ol.steps li{margin:.25em 0}

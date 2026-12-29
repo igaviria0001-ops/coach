@@ -109,6 +109,7 @@ export const TYPES = {
   venta: { as: 'una presentación de proyecto', name: 'Presentar un proyecto o vender', register: [45, 85], spsRange: [3.0, 4.4], wantsStructure: true, wantsAudience: true, wantsHook: true, wantsData: true, wantsClose: true, wantsCall: true },
   debate: { as: 'un debate', name: 'Debate u opinión', register: [45, 85], spsRange: [3.0, 4.6], wantsStructure: true, wantsAudience: false, wantsHook: false, wantsData: true, wantsClose: true, wantsArguments: true },
   historia: { name: 'Contar una historia', register: [25, 75], spsRange: [2.8, 4.6], wantsStructure: false, wantsAudience: false, wantsHook: true, wantsData: false, wantsClose: true, wantsStory: true, wantsExpressive: true },
+  laboral: { as: 'una conversación de trabajo', name: 'Conversación de trabajo', hidden: true, register: [40, 80], spsRange: [2.8, 4.3], wantsStructure: true, wantsAudience: false, wantsHook: false, wantsData: false, wantsClose: true },
   conversacion: { as: 'una conversación', name: 'Conversación informal', register: [10, 60], spsRange: [3.0, 5.0], wantsStructure: false, wantsAudience: false, wantsHook: false, wantsData: false, wantsClose: false },
 };
 

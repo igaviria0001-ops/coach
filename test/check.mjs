@@ -159,3 +159,32 @@ console.log('ok: palabras dentro de frases');
   await ckPut('x', [1]); assert.equal(await ckGet('x'), undefined, 'sin almacenamiento no debe fallar');
   void p2; console.log('ok: avance guardado por trozos (huella)');
 }
+// sección de trabajo: la evaluación sigue lo que se espera en cada situación
+{
+  const { WORK } = await import('../src/work.js'); const { EXERCISES } = await import('../src/exercises.js');
+  assert.ok(EXERCISES.t_malanoticia && EXERCISES.t_malanoticia.work, 'la sección de trabajo debe estar registrada');
+  const mk = (txt, len = 60) => { const p = new Float32Array(16000 * len); for (let s = 0; s < len; s += 0.25) { if (Math.floor(s * 2) % 7 === 6) continue; for (let i = 0; i < 0.15 * 16000; i++) { const k = Math.floor(s * 16000) + i; if (k < p.length) p[k] = 0.3 * Math.sin(2 * Math.PI * 140 * k / 16000); } } const ws = W(txt, 0.12); return analyze(p, ws, { punct: true }); };
+  for (const [id, X] of Object.entries(WORK)) { const b = X.build({ profile: { role: 'analista de datos' } }); assert.ok(b.takes.length >= 1 && b.work && b.work.crit, 'situación sin contexto: ' + id); }
+  const b = { ...WORK.t_malanoticia.build({}), keys: ['proyecto se cancela'] };
+  for (const [id, X] of Object.entries(WORK)) { const bx = X.build({}); const any = mk('Entiendo la situación. Les propongo que el lunes revisemos el avance porque necesitamos 20 días más. Yo hablé con el cliente y el resultado fue bueno.', 25); const r = X.evaluate(bx.takes.map(() => ({ a: any })), bx); assert.ok(r.score >= 0 && r.score <= 100 && r.lines.length >= 3, 'evaluación rota: ' + id); }
+  const good = mk('Tengo una noticia difícil que darles. El proyecto se cancela desde hoy. La razón es que la gerencia cambió las prioridades por el presupuesto. Sé que esto es muy difícil después de cuatro meses de trabajo y valoro mucho su esfuerzo. Lo que sigue es que el lunes empezamos el proyecto nuevo y voy a hablar con cada uno esta semana.');
+  const bad = mk('Bueno, eh, quería hablar de varias cosas, cómo va todo, el clima de la empresa, los cambios que han pasado este año, muchas cosas, y bueno, no es para tanto pero tranquilos, el proyecto se cancela.');
+  const react = mk('Entiendo que te moleste y tienes razón en que fue mucho trabajo. La decisión está tomada. Lo que sí podemos hacer es revisar juntos el lunes cómo aprovechar lo que construyeron.', 20);
+  const react2 = mk('No es mi culpa, son órdenes de arriba. A lo mejor se puede cambiar más adelante, tranquilo.', 15);
+  const g = WORK.t_malanoticia.evaluate([{ a: good }, { a: react }], b), w = WORK.t_malanoticia.evaluate([{ a: bad }, { a: react2 }], b);
+  assert.ok(g.score - w.score >= 30, `mala noticia bien dada ${g.score} vs mal dada ${w.score}`);
+  assert.ok(w.lines.some((l) => /Minimizaste/.test(l)) && w.lines.some((l) => /falsa esperanza/.test(l)), 'debe detectar minimizar y falsas esperanzas');
+  const bs = WORK.t_conductual.build({});
+  const star = mk('Cuando trabajaba en una tienda, el reto era que las devoluciones tardaban dos semanas. Yo propuse un formulario nuevo, hablé con el equipo de bodega y organicé turnos. El resultado fue que bajamos el tiempo a tres días y aprendí a negociar.', 40);
+  const vago = mk('Pues nosotros siempre trabajamos en equipo, hicimos muchas cosas juntos y logramos todo bien, somos muy unidos y nos ayudamos.', 30);
+  const s1 = WORK.t_conductual.evaluate([{ a: star }], bs), s2 = WORK.t_conductual.evaluate([{ a: vago }], bs);
+  assert.ok(s1.score > s2.score + 20, `STAR ${s1.score} vs vago ${s2.score}`);
+  const fb = WORK.t_feedback.build({});
+  const f1 = WORK.t_feedback.evaluate([{ a: mk('El martes en la reunión con el cliente llegaste quince minutos tarde. Eso hizo que el cliente esperara y tuvimos que recortar la presentación. Te pido que de ahora en adelante llegues diez minutos antes. ¿Qué está pasando?', 30) }], fb);
+  const f2 = WORK.t_feedback.evaluate([{ a: mk('Eres muy irresponsable, siempre llegas tarde y nunca te importa nada del equipo.', 15) }], fb);
+  assert.ok(f1.score > f2.score + 25 && f2.lines.some((l) => /etiquetaste/.test(l)), `retroalimentación ${f1.score} vs ${f2.score}`);
+  const { correctionPrompt } = await import('../src/claude.js');
+  const out = correctionPrompt(good, { general: 70 }, { type: 'laboral', mode: 'preparado', typeName: 'una conversación de trabajo' }, null, [], { kind: 't_malanoticia', name: 'Dar una mala noticia', trains: 'Noticias difíciles', desc: '', prompt: null, ex: g, work: { ...b.work, profile: { role: 'jefe de proyectos' } }, parts: [{ title: 'Da la noticia', said: '', text: 'Tengo una noticia difícil', dur: 40 }, { title: 'Responde a su reacción', said: b.work.says[0], text: 'Entiendo que te moleste', dur: 15 }] });
+  assert.ok(/comunicación en el trabajo/.test(out) && out.includes('jefe de proyectos') && out.includes(b.work.says[0]) && out.includes(b.work.who), 'el mensaje para Claude debe traer el contexto laboral');
+  console.log('ok: sección de trabajo (mala noticia', g.score, 'vs', w.score, '· STAR', s1.score, 'vs', s2.score, '· retroalimentación', f1.score, 'vs', f2.score + ')');
+}
