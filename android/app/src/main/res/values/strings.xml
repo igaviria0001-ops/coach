@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Coach de oratoria</string>
+    <string name="title_activity_main">Coach de oratoria</string>
+    <string name="package_name">app.coach.oratoria</string>
+    <string name="custom_url_scheme">app.coach.oratoria</string>
+</resources>

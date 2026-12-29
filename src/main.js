@@ -2,7 +2,7 @@
 import { Recorder, decodeFile, wavBlob } from './recorder.js';
 import { analyze } from './analysis.js';
 import { scores, feedback, baseline } from './score.js';
-import { transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize, checkCrash } from './asr.js';
+import { NATIVE, transcribe, ENGINES, autoEngine, parakeetCached, whisperCached, voskDoubt, isPhone, warmup, prepareEngine, applyMlCfg, whSize, checkCrash } from './asr.js';
 import * as ML from './ml.js';
 import { deviceInfo, trailStart, trailStep, trailEnd, lastTrail, totalMem } from './diag.js';
 const { onMem } = ML;
@@ -43,7 +43,7 @@ let installEvt = null;
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; document.querySelectorAll('.inst').forEach((b) => { b.hidden = false; }); });
 addEventListener('appinstalled', () => { installEvt = null; document.querySelectorAll('.inst').forEach((b) => { b.hidden = true; }); toast('App instalada'); });
-const installBtn = (cls = '') => (standalone() ? '' : `<button class="btn small inst ${cls}" data-act="install">${icon('upload')} Instalar</button>`);
+const installBtn = (cls = '') => (standalone() || NATIVE ? '' : `<button class="btn small inst ${cls}" data-act="install">${icon('upload')} Instalar</button>`);
 async function doInstall() {
   if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if (r && r.outcome === 'accepted') installEvt = null; return; }
   const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -52,7 +52,7 @@ async function doInstall() {
 }
 let current = null; // flujo de ejercicio en curso
 const toast = (m, ms = 2600) => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), ms); };
-const engineNow = () => (S.engine === 'auto' ? autoEngine() : S.engine);
+const engineNow = () => (S.engine === 'auto' || (NATIVE && !['whisper', 'none'].includes(S.engine)) ? autoEngine() : S.engine);
 const fmtDate = (d) => new Date(d).toLocaleDateString('es', { day: 'numeric', month: 'short' });
 const fmtWhen = (d) => { const x = new Date(d), t = x.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' }); return x.toDateString() === new Date().toDateString() ? `hoy ${t}` : `${fmtDate(d)} ${t}`; };
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -508,7 +508,7 @@ function settingsView() {
   app.innerHTML = `<header class="bar"><p class="kicker">Ajustes</p><h1>Tu coach, a tu medida</h1></header>
   ${standalone() ? '' : `<section class="card"><h3>${icon('upload')} Instalar la app</h3><p class="hint">Queda en tu pantalla de inicio, abre como una app y funciona sin internet.</p><button class="btn primary wide" data-act="install">Instalar</button></section>`}
   <section class="card"><h3>Pasar la voz a texto</h3>
-    ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).map(([k, v]) => [k, v.name, v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
+    ${[['auto', 'Automático (recomendado)', `Usa el ${ENGINES[autoEngine()].name} en este ${isPhone() ? 'celular' : 'computador'}`], ...Object.entries(ENGINES).filter(([k]) => !NATIVE || k === 'whisper' || k === 'none').map(([k, v]) => [k, v.name, NATIVE && k === 'whisper' ? 'Whisper small dentro del teléfono · unos 260 MB la primera vez · sin límites del navegador' : v.detail])].map(([k, n, d]) => `<label class="radio"><input type="radio" name="eng" value="${k}" ${eng === k ? 'checked' : ''}><span><b>${n}</b><small>${esc(d)}</small></span></label>`).join('')}
     ${whSize() === 'base' ? `<p class="hint">${icon('shield')} En este celular el Equilibrado usa su versión liviana (Whisper base), porque la completa se quedó sin memoria. <button class="btn ghost" data-act="whfull">Volver a la completa</button></p>` : ''}<p class="hint">Todo se procesa en tu equipo. Tu voz no sale a internet.</p>
     <div class="row2"><a class="btn primary" href="#preparar">${icon('upload')} Descargar modelos</a><button class="btn" data-act="lab">Probar con mi voz</button></div><a class="btn ghost wide" href="#equipo">Informe técnico de este equipo</a></section>
   <section class="card"><h3>Aviso de "eh" mientras hablas</h3>
@@ -648,6 +648,6 @@ document.addEventListener('change', async (ev) => {
 document.addEventListener('input', (ev) => { if (ev.target.id === 'goal') $('#goalv').textContent = `${ev.target.value} minutos al día`; });
 
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && !NATIVE) navigator.serviceWorker.register('sw.js').catch(() => {});
 // Al abrir: si quedó una toma sin analizar (por ejemplo, porque el navegador se cerró), se muestra en el inicio
 (async () => { checkCrash(); await refresh(); const m = await store.loadPending(); if (m && (location.hash || '#inicio') !== '#inicio') history.replaceState(null, '', '#inicio'); route(); })();

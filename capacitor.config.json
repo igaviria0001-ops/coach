@@ -1,0 +1,7 @@
+{
+  "appId": "app.coach.oratoria",
+  "appName": "Coach de oratoria",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false },
+  "server": { "androidScheme": "https" }
+}

@@ -8,6 +8,8 @@
 import { segWords } from './segwords.js';
 import { preload, asrChunk, encChunk, decChunk, onDownload, workerOk, release, setMlCfg } from './ml.js';
 
+import { NATIVE, nativeTranscribe, nativeDownload, nativeStatus, nativeReadyCached } from './native.js';
+export { NATIVE };
 export const ENGINES = {
   vosk: { name: 'Rápido', detail: 'Vosk · 39 MB · al instante, pero se equivoca más', mb: 39, punct: false },
   whisper: { name: 'Equilibrado', detail: 'Whisper small · unos 240 MB la primera vez · ideal en celular', mb: 240, punct: true },
@@ -40,6 +42,7 @@ export function checkCrash() {
 }
 // Recomendado según el equipo: Equilibrado en el celular; en un computador con memoria de sobra, el Preciso.
 export function autoEngine() {
+  if (NATIVE) return 'whisper';
   const mem = navigator.deviceMemory || 4;
   if (!isPhone() && mem >= 8) return 'parakeet';
   return mem >= 2 ? 'whisper' : 'vosk';
@@ -225,6 +228,13 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
   const t0 = performance.now();
   if (engine === 'none') return { words: [], engine, punct: false, ms: 0 };
   pcm16k = forAsr(pcm16k);
+  if (engine === 'whisper' && NATIVE) {
+    // App de Android: Whisper dentro del teléfono
+    if (!nativeReadyCached()) { const st = await nativeStatus(); if (!st.modelReady) { onStatus && onStatus('Descargando el motor (solo esta vez)…'); await nativeDownload((pct) => onStatus && onStatus(`Descargando el motor (solo esta vez): ${pct} %`)); } }
+    onStatus && onStatus('Escuchando lo que dijiste…');
+    const words = dropLoops(await nativeTranscribe(pcm16k, onProgress));
+    return { words, engine, punct: true, ms: performance.now() - t0 };
+  }
   if (engine === 'whisper' && workerOk()) {
     try {
       onStatus && onStatus(whisperCached() ? 'Preparando el motor…' : 'Preparando el motor equilibrado…');
@@ -257,7 +267,7 @@ export async function transcribe(engine, pcm16k, { onStatus, onProgress } = {}) 
 }
 
 export const parakeetCached = () => localStorage.getItem('pk-ok') === '1';
-export const whisperCached = () => { const k = whSize() === 'base' ? 'whb-ok' : 'wh-ok'; return localStorage.getItem(k) === '1' || (localStorage.getItem(k + '-e') === '1' && localStorage.getItem(k + '-d') === '1'); };
+export const whisperCached = () => { if (NATIVE) return nativeReadyCached(); const k = whSize() === 'base' ? 'whb-ok' : 'wh-ok'; return localStorage.getItem(k) === '1' || (localStorage.getItem(k + '-e') === '1' && localStorage.getItem(k + '-d') === '1'); };
 // ¿El rápido entendió mal? Vosk da una confianza por palabra; si muchas salen bajas, conviene otro motor.
 export function voskDoubt(words) {
   const c = words.filter((w) => typeof w.conf === 'number'); if (c.length < 6) return false;
@@ -266,10 +276,11 @@ export function voskDoubt(words) {
 }
 
 // Mientras la persona graba, el motor ya se va cargando: al terminar, el análisis arranca de una.
-export function warmup(engine) { if (engine === 'whisper' && whisperCached() && workerOk()) preload(splitMode() ? 'whenc' : 'whisper').catch(() => {}); }
+export function warmup(engine) { if (NATIVE) return; if (engine === 'whisper' && whisperCached() && workerOk()) preload(splitMode() ? 'whenc' : 'whisper').catch(() => {}); }
 
 // Bajar un motor por adelantado (desde "Preparar la app"). En el celular se libera la memoria al terminar.
 export async function prepareEngine(engine, onStatus) {
+  if (engine === 'whisper' && NATIVE) { await nativeDownload((pct) => onStatus && onStatus(pct)); return; }
   if (engine === 'whisper') {
     if (workerOk() && splitMode()) { try { onDownload((pct) => onStatus && onStatus(Math.round(pct / 2))); await preload('whenc'); release(); onDownload((pct) => onStatus && onStatus(50 + Math.round(pct / 2))); await preload('whdec'); } finally { onDownload(null); release(); } return; }
     if (workerOk()) { onDownload((pct) => onStatus && onStatus(pct)); try { await preload('whisper'); } finally { onDownload(null); if (isPhone()) release(); } return; }
